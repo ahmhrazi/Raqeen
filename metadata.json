@@ -1,0 +1,6 @@
+{
+  "name": "QalamPlay",
+  "description": "Multilingual interactive learning platform with 31 playable activity templates, AI Teaching Assistant, classrooms, assignments, analytics, printable worksheets, and offline play.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

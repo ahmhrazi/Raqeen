@@ -1,0 +1,218 @@
+import crypto from 'node:crypto';
+import type { Request, Response, NextFunction } from 'express';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
+import type { UserRole } from '../shared/types.ts';
+
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp({
+      projectId: firebaseConfig.projectId,
+    });
+
+export const adminAuth = getAuth(adminApp);
+
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+export const SESSION_COOKIE_NAME = 'qp_session';
+
+export interface SessionPayload {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  orgId?: string;
+  exp: number;
+}
+
+export interface AuthenticatedRequest extends Request {
+  authUser?: {
+    id: string;
+    email: string;
+    displayName: string;
+    role: UserRole;
+    orgId?: string;
+    provider: 'local' | 'firebase';
+  };
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+export function signSessionToken(payload: Omit<SessionPayload, 'exp'>): string {
+  const full: SessionPayload = {
+    ...payload,
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(full), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifySessionToken(token: string): SessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
+    if (!parsed.userId || !parsed.exp || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function setSessionCookie(res: Response, token: string): void {
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    partitioned: true,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+}
+
+export function clearSessionCookie(res: Response): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    partitioned: true,
+    path: '/',
+  });
+}
+
+export async function extractAuthUser(req: AuthenticatedRequest): Promise<AuthenticatedRequest['authUser']> {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const localSession = verifySessionToken(token);
+    if (localSession) {
+      return {
+        id: localSession.userId,
+        email: localSession.email,
+        displayName: localSession.displayName,
+        role: localSession.role,
+        orgId: localSession.orgId,
+        provider: 'local',
+      };
+    }
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      return {
+        id: decoded.uid,
+        email: decoded.email ?? '',
+        displayName: decoded.name ?? decoded.email ?? 'Educator',
+        role: 'teacher',
+        provider: 'firebase',
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  const cookieToken = req.cookies?.[SESSION_COOKIE_NAME];
+  if (typeof cookieToken === 'string') {
+    const localSession = verifySessionToken(cookieToken);
+    if (localSession) {
+      return {
+        id: localSession.userId,
+        email: localSession.email,
+        displayName: localSession.displayName,
+        role: localSession.role,
+        orgId: localSession.orgId,
+        provider: 'local',
+      };
+    }
+  }
+  return undefined;
+}
+
+export const attachAuth = async (
+  req: AuthenticatedRequest,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  req.authUser = await extractAuthUser(req);
+  next();
+};
+
+export const requireAuth = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  if (!req.authUser) {
+    req.authUser = await extractAuthUser(req);
+  }
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  next();
+};
+
+export const csrfProtection = (req: Request, res: Response, next: NextFunction): void => {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    next();
+    return;
+  }
+  // If authenticated via Bearer token, browser CSRF doesn't apply
+  if (req.headers.authorization?.startsWith('Bearer ')) {
+    next();
+    return;
+  }
+  const hasCookie = Boolean(req.cookies?.[SESSION_COOKIE_NAME]);
+  if (!hasCookie) {
+    next();
+    return;
+  }
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const requestedWith = req.headers['x-requested-with'];
+  if (requestedWith === 'QalamPlay') {
+    next();
+    return;
+  }
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) {
+        next();
+        return;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  res.status(403).json({ error: 'CSRF origin verification failed' });
+};
