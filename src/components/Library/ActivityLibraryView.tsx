@@ -18,13 +18,20 @@ import {
   X,
 } from 'lucide-react';
 import { t } from '../../../shared/i18n.ts';
+import {
+  canCreateActivities,
+  canDeleteActivity,
+  canDuplicateActivity,
+  canEditActivity,
+  canManageClassrooms,
+} from '../../../shared/permissions.ts';
 import { getTemplateById, TEMPLATE_REGISTRY } from '../../../shared/templates.ts';
-import type { Activity, Classroom, Collection, LanguageCode } from '../../../shared/types.ts';
+import type { Activity, Classroom, Collection, LanguageCode, UserProfile } from '../../../shared/types.ts';
 import { TemplateIllustration } from '../Studio/TemplateIllustration.tsx';
 
 interface ActivityLibraryViewProps {
   uiLang: LanguageCode;
-  userId: string;
+  user: UserProfile | null;
   initialTab?: 'public' | 'mine' | 'favorites' | 'collections';
   activities: Activity[];
   classrooms: Classroom[];
@@ -51,7 +58,7 @@ interface ActivityLibraryViewProps {
 
 export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
   uiLang,
-  userId,
+  user,
   initialTab = 'public',
   activities,
   classrooms,
@@ -71,6 +78,10 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
 }) => {
   const dict = t(uiLang);
   const isAr = uiLang === 'ar';
+  const userId = user?.id ?? '';
+  const canCreate = canCreateActivities(user);
+  const canDuplicate = canDuplicateActivity(user);
+  const canAssign = canManageClassrooms(user);
 
   const [tab, setTab] = useState<'public' | 'mine' | 'favorites' | 'collections'>(initialTab);
   const [search, setSearch] = useState('');
@@ -88,8 +99,8 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
   const [assignDoneMsg, setAssignDoneMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
+    setTab(!canCreate && (initialTab === 'mine' || initialTab === 'collections') ? 'public' : initialTab);
+  }, [canCreate, initialTab]);
 
   const subjects = useMemo(
     () => Array.from(new Set(activities.map((a) => a.subject))).sort(),
@@ -139,19 +150,26 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
     ? `<iframe style="max-width:100%" src="${playUrl}" width="720" height="520" frameborder="0" allowfullscreen></iframe>`
     : '';
 
+  const libraryTabs = (
+    canCreate
+      ? ([
+          ['public', dict.tabPublic],
+          ['mine', dict.tabMine],
+          ['favorites', dict.tabFavorites],
+          ['collections', dict.tabCollections],
+        ] as const)
+      : ([
+          ['public', dict.tabPublic],
+          ['favorites', dict.tabFavorites],
+        ] as const)
+  );
+
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
-          {(
-            [
-              ['public', dict.tabPublic],
-              ['mine', dict.tabMine],
-              ['favorites', dict.tabFavorites],
-              ['collections', dict.tabCollections],
-            ] as const
-          ).map(([key, label]) => (
+          {libraryTabs.map(([key, label]) => (
             <button
               key={key}
               type="button"
@@ -308,7 +326,8 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
             const tpl = getTemplateById(act.templateId);
             const isFav = favoriteIds.includes(act.id);
             const isCached = cachedOfflineIds.includes(act.id);
-            const isOwner = act.ownerId === userId;
+            const allowEdit = canEditActivity(user, act);
+            const allowDelete = canDeleteActivity(user, act) && !act.isDemoSeed;
 
             return (
               <article
@@ -371,7 +390,7 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
                       <Play className="h-3.5 w-3.5" />
                       {dict.playNow}
                     </button>
-                    {isOwner && (
+                    {allowEdit && (
                       <button
                         type="button"
                         onClick={() => onEdit(act)}
@@ -381,15 +400,17 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
                         {dict.editInStudio}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onDuplicate(act)}
-                      title={dict.duplicate}
-                      aria-label={`${dict.duplicate}: ${act.title}`}
-                      className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
+                    {canDuplicate && (
+                      <button
+                        type="button"
+                        onClick={() => onDuplicate(act)}
+                        title={dict.duplicate}
+                        aria-label={`${dict.duplicate}: ${act.title}`}
+                        className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -436,7 +457,7 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
                     >
                       <Heart className={`h-3.5 w-3.5 ${isFav ? 'fill-current' : ''}`} />
                     </button>
-                    {collections[0] && (
+                    {canCreate && collections[0] && (
                       <button
                         type="button"
                         onClick={() => onAddToCollection(collections[0].id, act.id)}
@@ -447,7 +468,7 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
                         <Bookmark className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    {isOwner && !act.isDemoSeed && (
+                    {allowDelete && (
                       <button
                         type="button"
                         onClick={() => onDelete(act.id)}
@@ -533,7 +554,7 @@ export const ActivityLibraryView: React.FC<ActivityLibraryViewProps> = ({
             </div>
 
             {/* Quick Assign to Classroom */}
-            {classrooms.length > 0 && (
+            {canAssign && classrooms.length > 0 && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();

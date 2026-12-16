@@ -208,6 +208,8 @@ export interface ActivityVersion {
   createdBy: string;
 }
 
+export type AccountStatus = 'active' | 'suspended';
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -218,6 +220,8 @@ export interface UserProfile {
   language: LanguageCode;
   avatarUrl?: string;
   planTier: 'free' | 'educator_pro' | 'institution';
+  status?: AccountStatus;
+  isPlatformAdmin?: boolean;
   isDemo?: boolean;
   createdAt: string;
 }

@@ -13,9 +13,22 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
+import { ArrowLeft, ArrowRight, LayoutDashboard, LogIn, Moon, Sun } from 'lucide-react';
 import { getDirection, t } from '../shared/i18n.ts';
-import { createEmptyContent } from '../shared/transformer.ts';
+import {
+  PLATFORM_ADMIN_EMAIL,
+  canCreateActivities,
+  canDeleteActivity,
+  canDuplicateActivity,
+  canEditActivity,
+  canManageClassrooms,
+  canManageUsers,
+  canUseAiAssistant,
+  getDefaultWorkspaceTab,
+  isLearnerOnlyRole,
+} from '../shared/permissions.ts';
 import { getTemplateById } from '../shared/templates.ts';
+import { createEmptyContent, getCompatibleTemplates } from '../shared/transformer.ts';
 import type {
   Activity,
   Assignment,
@@ -28,17 +41,22 @@ import type {
   UserProfile,
   UserRole,
 } from '../shared/types.ts';
+import { AdminConsoleView } from './components/Admin/AdminConsoleView.tsx';
 import { AiAssistantView } from './components/AI/AiAssistantView.tsx';
 import { AnalyticsView } from './components/Analytics/AnalyticsView.tsx';
+import { AuthGateModal } from './components/Auth/AuthGateModal.tsx';
 import { AuthSettingsView } from './components/Auth/AuthSettingsView.tsx';
 import { BillingView } from './components/Billing/BillingView.tsx';
+import { RaqenLogo } from './components/Brand/RaqenLogo.tsx';
 import { ClassroomsView } from './components/Classrooms/ClassroomsView.tsx';
 import { DashboardView } from './components/Dashboard/DashboardView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GamePlayerShell } from './components/Games/GamePlayerShell.tsx';
+import { LandingView } from './components/Landing/LandingView.tsx';
 import { AppShell, type NavTab } from './components/Layout/AppShell.tsx';
 import { ActivityLibraryView } from './components/Library/ActivityLibraryView.tsx';
 import { PrintableWorksheetView } from './components/Print/PrintableWorksheetView.tsx';
+import { StudentPortalView } from './components/Student/StudentPortalView.tsx';
 import { ActivityStudioView } from './components/Studio/ActivityStudioView.tsx';
 import {
   DEFAULT_SETTINGS,
@@ -68,20 +86,10 @@ import {
 } from './lib/offlineDb.ts';
 import { useOnlineStatus } from './lib/usePWA.ts';
 
-import { getCompatibleTemplates } from '../shared/transformer.ts';
-
-const DEMO_USER: UserProfile = {
-  id: 'demo-teacher-1',
-  email: 'demo.educator@qalamplay.app',
-  displayName: 'أ. ليلى منصور',
-  role: 'teacher',
-  orgName: 'أكاديمية الآفاق الدولية',
-  language: 'ar',
-  avatarUrl: '/src/assets/images/avatar_educator_demo_1797273140905.jpg',
-  planTier: 'free',
-  isDemo: true,
-  createdAt: '2026-11-01T08:00:00Z',
-};
+type PendingAuthIntent =
+  | { kind: 'workspace'; tab?: NavTab }
+  | { kind: 'create'; templateId?: TemplateId }
+  | null;
 
 function tsToIso(val: unknown): string {
   if (typeof val === 'string') return val;
@@ -91,7 +99,11 @@ function tsToIso(val: unknown): string {
   return new Date().toISOString();
 }
 
-function makeFreshActivity(user: UserProfile, lang: LanguageCode, templateId: TemplateId = 'quiz'): Activity {
+function makeFreshActivity(
+  user: UserProfile | null,
+  lang: LanguageCode,
+  templateId: TemplateId = 'quiz',
+): Activity {
   const tpl = getTemplateById(templateId);
   const content = createEmptyContent(tpl.primaryFamily);
   const stamp = Date.now();
@@ -191,9 +203,9 @@ function makeFreshActivity(user: UserProfile, lang: LanguageCode, templateId: Te
   const now = new Date().toISOString();
   return {
     id: `act_${stamp}`,
-    ownerId: user.id,
-    ownerName: user.displayName,
-    orgId: user.orgId,
+    ownerId: user?.id ?? 'guest',
+    ownerName: user?.displayName ?? (isAr ? 'معلم' : 'Educator'),
+    orgId: user?.orgId,
     title: isAr ? 'نشاط تفاعلي جديد' : 'Untitled Interactive Activity',
     description: '',
     language: lang,
@@ -211,6 +223,24 @@ function makeFreshActivity(user: UserProfile, lang: LanguageCode, templateId: Te
   };
 }
 
+function resolvePermittedTab(user: UserProfile, requested?: NavTab): NavTab {
+  if (user.status === 'suspended') {
+    return getDefaultWorkspaceTab(user);
+  }
+  if (isLearnerOnlyRole(user.role)) {
+    if (requested === 'community' || requested === 'analytics' || requested === 'settings' || requested === 'student_home') {
+      return requested;
+    }
+    return 'student_home';
+  }
+  if (!requested) return getDefaultWorkspaceTab(user);
+  if (requested === 'admin' && !canManageUsers(user)) return 'dashboard';
+  if (requested === 'studio' && !canCreateActivities(user)) return getDefaultWorkspaceTab(user);
+  if (requested === 'classrooms' && !canManageClassrooms(user)) return getDefaultWorkspaceTab(user);
+  if (requested === 'ai' && !canUseAiAssistant(user)) return getDefaultWorkspaceTab(user);
+  return requested;
+}
+
 function QalamPlayPlatform() {
   const isOnline = useOnlineStatus();
 
@@ -220,23 +250,22 @@ function QalamPlayPlatform() {
   });
   const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('qalamplay_theme') === 'dark');
 
+  // Guests always start on the public landing page until authenticated
+  const [showLanding, setShowLanding] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [user, setUser] = useState<UserProfile>(DEMO_USER);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authResolved, setAuthResolved] = useState<boolean>(false);
+  const [hasPlatformAdmin, setHasPlatformAdmin] = useState<boolean>(true);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [localToken, setLocalToken] = useState<string | null>(() => localStorage.getItem('qalamplay_token'));
+  // Session token kept in React memory only (never in Web Storage); HttpOnly cookie persists across reloads
+  const [localToken, setLocalToken] = useState<string | null>(null);
 
-  const [activities, setActivities] = useState<Activity[]>(() => {
-    try {
-      const saved = localStorage.getItem('qalamplay_local_activities');
-      if (saved) {
-        const parsed = JSON.parse(saved) as Activity[];
-        return [...parsed, ...DEMO_ACTIVITIES.filter((d) => !parsed.some((p) => p.id === d.id))];
-      }
-    } catch {
-      // ignore
-    }
-    return DEMO_ACTIVITIES;
-  });
+  // Auth Gate Modal state
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
+  const [pendingIntent, setPendingIntent] = useState<PendingAuthIntent>(null);
+
+  const [activities, setActivities] = useState<Activity[]>(DEMO_ACTIVITIES);
   const [classrooms, setClassrooms] = useState<Classroom[]>(DEMO_CLASSROOMS);
   const [assignments, setAssignments] = useState<Assignment[]>(DEMO_ASSIGNMENTS);
   const [submissions, setSubmissions] = useState<GameSubmission[]>(() => {
@@ -272,9 +301,24 @@ function QalamPlayPlatform() {
     assignment?: Assignment;
     autoStart?: boolean;
   } | null>(null);
-  const [studioDraft, setStudioDraft] = useState<Activity>(() => makeFreshActivity(DEMO_USER, 'ar'));
+  const [studioDraft, setStudioDraft] = useState<Activity>(() => makeFreshActivity(null, 'ar'));
   const [studioOpenPicker, setStudioOpenPicker] = useState<boolean>(false);
   const [printTarget, setPrintTarget] = useState<Activity | null>(null);
+
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    if (localToken) {
+      return { Authorization: `Bearer ${localToken}` };
+    }
+    if (firebaseUser) {
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        if (idToken) return { Authorization: `Bearer ${idToken}` };
+      } catch {
+        // ignore token fetch failure
+      }
+    }
+    return {};
+  }, [firebaseUser, localToken]);
 
   // Sync HTML dir/lang + dark mode
   useEffect(() => {
@@ -292,6 +336,32 @@ function QalamPlayPlatform() {
   useEffect(() => {
     void testFirestoreConnection();
   }, []);
+
+  // Refresh server activities whenever auth changes
+  const refreshServerActivities = useCallback(async () => {
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/v1/activities', { headers, credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { activities?: Activity[] };
+      if (Array.isArray(data.activities)) {
+        const remote = data.activities;
+        setActivities((prev) => {
+          const map = new Map<string, Activity>();
+          for (const a of remote) map.set(a.id, a);
+          for (const d of DEMO_ACTIVITIES) {
+            if (!map.has(d.id)) map.set(d.id, d);
+          }
+          for (const p of prev) {
+            if (!map.has(p.id) && p.isDemoSeed) map.set(p.id, p);
+          }
+          return Array.from(map.values());
+        });
+      }
+    } catch {
+      // ignore network outage
+    }
+  }, [getAuthHeaders]);
 
   // Load IndexedDB offline state
   const refreshOfflineState = useCallback(async () => {
@@ -314,7 +384,7 @@ function QalamPlayPlatform() {
     void refreshOfflineState();
   }, [refreshOfflineState]);
 
-  // Support deep link ?play=<activityId>&autostart=1
+  // Support deep link ?play=<activityId>&autostart=1 and ?view=dashboard (opens auth gate if guest)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const playId = params.get('play');
@@ -325,21 +395,43 @@ function QalamPlayPlatform() {
         setPlayingTarget({ activity: found, autoStart: auto });
       }
     }
+    if (params.get('view') === 'dashboard') {
+      setPendingIntent({ kind: 'workspace', tab: 'dashboard' });
+    }
   }, []);
 
-  // Restore local cookie / bearer auth session on boot
+  // Restore HttpOnly cookie auth session on boot
   useEffect(() => {
-    const headers: Record<string, string> = {};
-    if (localToken) headers.Authorization = `Bearer ${localToken}`;
-    fetch('/api/v1/auth/me', { headers })
+    fetch('/api/v1/auth/me', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { user?: UserProfile } | null) => {
-        if (data?.user) {
+      .then((data: { authenticated?: boolean; user?: UserProfile | null; hasPlatformAdmin?: boolean } | null) => {
+        if (typeof data?.hasPlatformAdmin === 'boolean') {
+          setHasPlatformAdmin(data.hasPlatformAdmin);
+        }
+        if (data?.authenticated && data.user) {
           setUser({ ...data.user, isDemo: false });
         }
       })
-      .catch(() => {});
-  }, [localToken]);
+      .catch(() => {})
+      .finally(() => {
+        setAuthResolved(true);
+      });
+  }, []);
+
+  // Open auth gate automatically if URL requested ?view=dashboard while unauthenticated
+  useEffect(() => {
+    if (!authResolved) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'dashboard') {
+      if (user) {
+        setShowLanding(false);
+        setActiveTab(resolvePermittedTab(user, 'dashboard'));
+      } else {
+        setAuthModalTab('login');
+        setAuthModalOpen(true);
+      }
+    }
+  }, [authResolved, user]);
 
   // Firebase Auth listener + profile provisioning
   useEffect(() => {
@@ -348,13 +440,17 @@ function QalamPlayPlatform() {
       if (!fbUser) return;
 
       const userRef = doc(db, 'users', fbUser.uid);
+      const isRootEmail = (fbUser.email ?? '').trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
       try {
         const snap = await getDoc(userRef);
+        let profile: UserProfile;
         if (!snap.exists()) {
+          const initialRole: UserRole = isRootEmail ? 'org_admin' : 'teacher';
           await setDoc(userRef, {
             uid: fbUser.uid,
             displayName: fbUser.displayName || fbUser.email || 'معلم',
-            role: 'teacher',
+            role: initialRole,
+            status: 'active',
             language: uiLang,
             avatarUrl: fbUser.photoURL || '/src/assets/images/avatar_educator_demo_1797273140905.jpg',
             createdAt: serverTimestamp(),
@@ -366,38 +462,60 @@ function QalamPlayPlatform() {
             planTier: 'free',
             updatedAt: serverTimestamp(),
           });
-          setUser({
+          profile = {
             id: fbUser.uid,
             email: fbUser.email || '',
             displayName: fbUser.displayName || 'معلم',
-            role: 'teacher',
+            role: initialRole,
             language: uiLang,
             avatarUrl: fbUser.photoURL || undefined,
             planTier: 'free',
+            status: 'active',
+            isPlatformAdmin: isRootEmail,
             isDemo: false,
             createdAt: new Date().toISOString(),
-          });
+          };
         } else {
           const d = snap.data();
-          setUser({
+          profile = {
             id: fbUser.uid,
             email: fbUser.email || '',
             displayName: String(d.displayName || fbUser.displayName || 'معلم'),
-            role: (d.role as UserRole) || 'teacher',
+            role: isRootEmail ? 'org_admin' : ((d.role as UserRole) || 'teacher'),
             orgId: typeof d.orgId === 'string' ? d.orgId : undefined,
             language: (d.language as LanguageCode) || uiLang,
             avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl : fbUser.photoURL || undefined,
             planTier: 'free',
+            status: d.status === 'suspended' ? 'suspended' : 'active',
+            isPlatformAdmin: isRootEmail,
             isDemo: false,
             createdAt: tsToIso(d.createdAt),
-          });
+          };
         }
+        setUser(profile);
+        setAuthResolved(true);
       } catch (err) {
         console.warn('Firestore profile bootstrap warning:', err);
       }
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    void refreshServerActivities();
+  }, [refreshServerActivities, user?.id, user?.role]);
+
+  // Keep studioDraft owner in sync once signed in
+  useEffect(() => {
+    if (user && !showLanding && activeTab === 'studio' && studioDraft.ownerId === 'guest') {
+      setStudioDraft((prev) => ({
+        ...prev,
+        ownerId: user.id,
+        ownerName: user.displayName,
+        orgId: user.orgId,
+      }));
+    }
+  }, [activeTab, showLanding, studioDraft.ownerId, user]);
 
   // Firestore real-time listeners (public published activities + user-owned docs)
   useEffect(() => {
@@ -482,16 +600,6 @@ function QalamPlayPlatform() {
     };
   }, [firebaseUser]);
 
-  // Persist local activities & submissions fallback so Demo Mode survives reload
-  useEffect(() => {
-    try {
-      const nonSeed = activities.filter((a) => !a.isDemoSeed);
-      localStorage.setItem('qalamplay_local_activities', JSON.stringify(nonSeed));
-    } catch {
-      // ignore quota
-    }
-  }, [activities]);
-
   useEffect(() => {
     try {
       const nonDemo = submissions.filter((s) => !s.id.startsWith('sub_demo_'));
@@ -507,14 +615,15 @@ function QalamPlayPlatform() {
     const pending = await getPendingSubmissions();
     for (const sub of pending) {
       try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'QalamPlay',
-        };
-        if (localToken) headers.Authorization = `Bearer ${localToken}`;
+        const authHeaders = await getAuthHeaders();
         const res = await fetch('/api/v1/submissions', {
           method: 'POST',
-          headers,
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'QalamPlay',
+            ...authHeaders,
+          },
           body: JSON.stringify({
             activityId: sub.activityId,
             activityTitle: sub.activityTitle,
@@ -538,7 +647,7 @@ function QalamPlayPlatform() {
     }
     const remaining = await getPendingSubmissions();
     setPendingSyncCount(remaining.length);
-  }, [localToken]);
+  }, [getAuthHeaders]);
 
   useEffect(() => {
     if (isOnline) {
@@ -546,22 +655,99 @@ function QalamPlayPlatform() {
     }
   }, [isOnline, syncPendingOffline]);
 
+  // --- Auth Routing Helper ---
+  const applyPostAuthNavigation = useCallback(
+    (authedUser: UserProfile, intentOverride?: PendingAuthIntent) => {
+      const intent = intentOverride ?? pendingIntent;
+      setPendingIntent(null);
+      setPlayingTarget(null);
+      setPrintTarget(null);
+      setShowLanding(false);
+
+      if (intent?.kind === 'create') {
+        if (canCreateActivities(authedUser)) {
+          setStudioDraft(makeFreshActivity(authedUser, uiLang, intent.templateId ?? 'quiz'));
+          setStudioOpenPicker(!intent.templateId);
+          setActiveTab('studio');
+          return;
+        }
+        setActiveTab(getDefaultWorkspaceTab(authedUser));
+        return;
+      }
+
+      if (intent?.kind === 'workspace') {
+        setActiveTab(resolvePermittedTab(authedUser, intent.tab));
+        return;
+      }
+
+      setActiveTab(getDefaultWorkspaceTab(authedUser));
+    },
+    [pendingIntent, uiLang],
+  );
+
+  const openStudioWithTemplate = useCallback(
+    (templateId?: TemplateId, openPicker = false) => {
+      if (!user) {
+        setPendingIntent({ kind: 'create', templateId });
+        setAuthModalTab('login');
+        setAuthModalOpen(true);
+        return;
+      }
+      if (!canCreateActivities(user)) {
+        setShowLanding(false);
+        setActiveTab(getDefaultWorkspaceTab(user));
+        return;
+      }
+      setShowLanding(false);
+      setPlayingTarget(null);
+      setPrintTarget(null);
+      setStudioDraft(makeFreshActivity(user, uiLang, templateId ?? 'quiz'));
+      setStudioOpenPicker(openPicker);
+      setActiveTab('studio');
+    },
+    [uiLang, user],
+  );
+
+  const handleEnterWorkspace = useCallback(
+    (requestedTab?: NavTab) => {
+      if (!user) {
+        setPendingIntent({ kind: 'workspace', tab: requestedTab ?? 'dashboard' });
+        setAuthModalTab('login');
+        setAuthModalOpen(true);
+        return;
+      }
+      setShowLanding(false);
+      setPlayingTarget(null);
+      setPrintTarget(null);
+      setActiveTab(resolvePermittedTab(user, requestedTab));
+    },
+    [user],
+  );
+
   // --- Handlers ---
   const handleSaveActivity = async (activity: Activity, publish: boolean) => {
+    if (!user || !canCreateActivities(user)) {
+      throw new Error(
+        uiLang === 'ar' ? 'صلاحيات حسابك لا تسمح بإنشاء أو تعديل الأنشطة.' : 'Your role cannot create or edit activities.',
+      );
+    }
+    const existingServer = activities.find((a) => a.id === activity.id && !a.isDemoSeed);
+    if (existingServer && !canEditActivity(user, existingServer)) {
+      throw new Error(
+        uiLang === 'ar' ? 'لا تملك صلاحية تعديل هذا النشاط.' : 'You do not have permission to edit this activity.',
+      );
+    }
+
     const cleanAct: Activity = {
       ...activity,
-      ownerId: user.id,
-      ownerName: user.displayName,
+      ownerId: existingServer ? existingServer.ownerId : user.id,
+      ownerName: existingServer ? existingServer.ownerName : user.displayName,
+      orgId: existingServer ? existingServer.orgId : user.orgId,
       isDemoSeed: false,
       status: publish ? 'published' : 'draft',
       version: activity.version + 1,
       updatedAt: new Date().toISOString(),
     };
-
-    setActivities((prev) => {
-      const exists = prev.some((a) => a.id === cleanAct.id);
-      return exists ? prev.map((a) => (a.id === cleanAct.id ? cleanAct : a)) : [cleanAct, ...prev];
-    });
 
     if (firebaseUser) {
       try {
@@ -606,22 +792,28 @@ function QalamPlayPlatform() {
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `activities/${cleanAct.id}`);
       }
-    } else if (localToken) {
+    } else {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/v1/activities', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'QalamPlay',
-          Authorization: `Bearer ${localToken}`,
+          ...authHeaders,
         },
         body: JSON.stringify(cleanAct),
       });
+      const json = (await res.json()) as { activity?: Activity; error?: string };
       if (!res.ok) {
-        const j = (await res.json()) as { error?: string };
-        throw new Error(j.error || (uiLang === 'ar' ? 'فشل حفظ النشاط' : 'Failed to save activity'));
+        throw new Error(json.error || (uiLang === 'ar' ? 'فشل حفظ النشاط' : 'Failed to save activity'));
       }
     }
 
+    setActivities((prev) => {
+      const exists = prev.some((a) => a.id === cleanAct.id);
+      return exists ? prev.map((a) => (a.id === cleanAct.id ? cleanAct : a)) : [cleanAct, ...prev];
+    });
     setStudioDraft(cleanAct);
     if (publish) {
       setNotifications((prev) => [
@@ -641,12 +833,17 @@ function QalamPlayPlatform() {
   };
 
   const handleDuplicateActivity = (act: Activity) => {
+    if (!user || !canDuplicateActivity(user)) {
+      setAuthModalOpen(true);
+      return;
+    }
     const now = new Date().toISOString();
     const copy: Activity = {
       ...structuredClone(act),
       id: `act_${Date.now()}`,
       ownerId: user.id,
       ownerName: user.displayName,
+      orgId: user.orgId,
       title: `${act.title} (${uiLang === 'ar' ? 'نسخة' : 'Copy'})`,
       visibility: 'private',
       status: 'draft',
@@ -667,18 +864,24 @@ function QalamPlayPlatform() {
   };
 
   const handleDeleteActivity = async (activityId: string) => {
-    setActivities((prev) => prev.filter((a) => a.id !== activityId));
+    const target = activities.find((a) => a.id === activityId);
+    if (!user || !target || !canDeleteActivity(user, target)) return;
+
     if (firebaseUser) {
       try {
         await deleteDoc(doc(db, 'activities', activityId));
       } catch {
-        // ignore if local-only
+        // ignore if server-only
       }
-    } else if (localToken) {
-      await fetch(`/api/v1/activities/${activityId}`, {
-        method: 'DELETE',
-        headers: { 'X-Requested-With': 'QalamPlay', Authorization: `Bearer ${localToken}` },
-      });
+    }
+    const authHeaders = await getAuthHeaders();
+    const res = await fetch(`/api/v1/activities/${activityId}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'QalamPlay', ...authHeaders },
+    });
+    if (res.ok || res.status === 404) {
+      setActivities((prev) => prev.filter((a) => a.id !== activityId));
     }
   };
 
@@ -708,18 +911,20 @@ function QalamPlayPlatform() {
         a.id === submission.activityId ? { ...a, playsCount: (a.playsCount ?? 0) + 1 } : a,
       ),
     );
-    setNotifications((prev) => [
-      {
-        id: `not_${Date.now()}`,
-        userId: user.id,
-        title: uiLang === 'ar' ? 'نتيجة نشاط جديدة' : 'New Activity Result',
-        body: `${submission.studentName} — ${submission.activityTitle} (${submission.accuracy}%)`,
-        type: 'submission',
-        read: false,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
+    if (user) {
+      setNotifications((prev) => [
+        {
+          id: `not_${Date.now()}`,
+          userId: user.id,
+          title: uiLang === 'ar' ? 'نتيجة نشاط جديدة' : 'New Activity Result',
+          body: `${submission.studentName} — ${submission.activityTitle} (${submission.accuracy}%)`,
+          type: 'submission',
+          read: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    }
 
     if (!navigator.onLine) {
       await queueOfflineSubmission(submission);
@@ -728,14 +933,15 @@ function QalamPlayPlatform() {
     }
 
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'QalamPlay',
-      };
-      if (localToken) headers.Authorization = `Bearer ${localToken}`;
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/v1/submissions', {
         method: 'POST',
-        headers,
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'QalamPlay',
+          ...authHeaders,
+        },
         body: JSON.stringify({
           activityId: submission.activityId,
           activityTitle: submission.activityTitle,
@@ -778,6 +984,7 @@ function QalamPlayPlatform() {
   };
 
   const handleCreateClassroom = async (input: { name: string; subject: string; gradeLevel: string }) => {
+    if (!user || !canManageClassrooms(user)) return;
     const now = new Date().toISOString();
     const inviteCode = Math.random().toString(36).slice(2, 8).toUpperCase();
     const cls: Classroom = {
@@ -806,13 +1013,15 @@ function QalamPlayPlatform() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else if (localToken) {
+    } else {
+      const authHeaders = await getAuthHeaders();
       await fetch('/api/v1/classrooms', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'QalamPlay',
-          Authorization: `Bearer ${localToken}`,
+          ...authHeaders,
         },
         body: JSON.stringify(input),
       });
@@ -820,6 +1029,7 @@ function QalamPlayPlatform() {
   };
 
   const handleAddStudent = async (classroomId: string, student: { name: string; email?: string }) => {
+    if (!user || !canManageClassrooms(user)) return;
     const newStu = {
       id: `stu_${Date.now()}`,
       name: student.name,
@@ -840,6 +1050,7 @@ function QalamPlayPlatform() {
     timeLimitSec?: number;
     accessCode?: string;
   }) => {
+    if (!user || !canManageClassrooms(user)) return;
     const now = new Date().toISOString();
     const asg: Assignment = {
       id: `asg_${Date.now()}`,
@@ -851,22 +1062,23 @@ function QalamPlayPlatform() {
     };
     setAssignments((prev) => [asg, ...prev]);
 
-    if (localToken) {
-      await fetch('/api/v1/assignments', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'QalamPlay',
-          Authorization: `Bearer ${localToken}`,
-        },
-        body: JSON.stringify(input),
-      });
-    }
+    const authHeaders = await getAuthHeaders();
+    await fetch('/api/v1/assignments', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'QalamPlay',
+        ...authHeaders,
+      },
+      body: JSON.stringify(input),
+    });
   };
 
   const handleLocalLogin = async (email: string, password: string) => {
     const res = await fetch('/api/v1/auth/login', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'QalamPlay' },
       body: JSON.stringify({ email, password }),
     });
@@ -874,9 +1086,10 @@ function QalamPlayPlatform() {
     if (!res.ok || !json.token || !json.user) {
       throw new Error(json.error || (uiLang === 'ar' ? 'فشل تسجيل الدخول' : 'Sign in failed'));
     }
-    localStorage.setItem('qalamplay_token', json.token);
+    const loggedUser: UserProfile = { ...json.user, isDemo: false };
     setLocalToken(json.token);
-    setUser({ ...json.user, isDemo: false });
+    setUser(loggedUser);
+    applyPostAuthNavigation(loggedUser);
   };
 
   const handleLocalRegister = async (input: {
@@ -889,6 +1102,7 @@ function QalamPlayPlatform() {
   }) => {
     const res = await fetch('/api/v1/auth/register', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'QalamPlay' },
       body: JSON.stringify(input),
     });
@@ -896,14 +1110,37 @@ function QalamPlayPlatform() {
     if (!res.ok || !json.token || !json.user) {
       throw new Error(json.error || (uiLang === 'ar' ? 'فشل إنشاء الحساب' : 'Registration failed'));
     }
-    localStorage.setItem('qalamplay_token', json.token);
+    const registeredUser: UserProfile = { ...json.user, isDemo: false };
     setLocalToken(json.token);
-    setUser({ ...json.user, isDemo: false });
+    setUser(registeredUser);
+    applyPostAuthNavigation(registeredUser);
+  };
+
+  const handleGoogleSignIn = async () => {
+    const cred = await signInWithGoogle();
+    const fbUser = cred.user;
+    const isRootEmail = (fbUser.email ?? '').trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
+    const optimisticUser: UserProfile = {
+      id: fbUser.uid,
+      email: fbUser.email || '',
+      displayName: fbUser.displayName || 'معلم',
+      role: isRootEmail ? 'org_admin' : 'teacher',
+      language: uiLang,
+      avatarUrl: fbUser.photoURL || undefined,
+      planTier: 'free',
+      status: 'active',
+      isPlatformAdmin: isRootEmail,
+      isDemo: false,
+      createdAt: new Date().toISOString(),
+    };
+    setUser(optimisticUser);
+    applyPostAuthNavigation(optimisticUser);
   };
 
   const handlePasswordRecover = async (email: string): Promise<string> => {
     const res = await fetch('/api/v1/auth/recover', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'QalamPlay' },
       body: JSON.stringify({ email }),
     });
@@ -912,16 +1149,43 @@ function QalamPlayPlatform() {
     return json.message || (uiLang === 'ar' ? 'تم إرسال طلب استعادة كلمة المرور.' : 'Recovery request queued.');
   };
 
+  const handleClaimAdmin = async (passcode?: string) => {
+    const authHeaders = await getAuthHeaders();
+    const res = await fetch('/api/v1/auth/claim-admin', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'QalamPlay',
+        ...authHeaders,
+      },
+      body: JSON.stringify({ passcode }),
+    });
+    const json = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
+    if (!res.ok || !json.user) {
+      throw new Error(json.error || (uiLang === 'ar' ? 'تعذر تفعيل صلاحية الإشراف' : 'Admin claim failed'));
+    }
+    if (json.token) setLocalToken(json.token);
+    setHasPlatformAdmin(true);
+    setUser({ ...json.user, isDemo: false });
+  };
+
   const handleSignOut = async () => {
-    await fetch('/api/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'QalamPlay' } }).catch(
-      () => {},
-    );
-    localStorage.removeItem('qalamplay_token');
+    await fetch('/api/v1/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'QalamPlay' },
+    }).catch(() => {});
     setLocalToken(null);
     if (firebaseUser) {
       await signOutFirebase();
     }
-    setUser(DEMO_USER);
+    setUser(null);
+    setPlayingTarget(null);
+    setPrintTarget(null);
+    setPendingIntent(null);
+    setShowLanding(true);
+    setActiveTab('dashboard');
   };
 
   const handleUpdateProfile = async (patch: {
@@ -929,34 +1193,31 @@ function QalamPlayPlatform() {
     orgName?: string;
     language?: LanguageCode;
   }) => {
-    setUser((prev) => ({
-      ...prev,
-      displayName: patch.displayName?.trim() || prev.displayName,
-      orgName: patch.orgName?.trim() ?? prev.orgName,
-      language: patch.language ?? prev.language,
-    }));
-    if (localToken) {
-      await fetch('/api/v1/auth/profile', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'QalamPlay',
-          Authorization: `Bearer ${localToken}`,
-        },
-        body: JSON.stringify(patch),
-      });
-    }
+    if (!user) return;
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            displayName: patch.displayName?.trim() || prev.displayName,
+            orgName: patch.orgName?.trim() ?? prev.orgName,
+            language: patch.language ?? prev.language,
+          }
+        : null,
+    );
+    const authHeaders = await getAuthHeaders();
+    await fetch('/api/v1/auth/profile', {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'QalamPlay',
+        ...authHeaders,
+      },
+      body: JSON.stringify(patch),
+    });
   };
 
   const dict = t(uiLang);
-
-  const openStudioWithTemplate = (templateId?: TemplateId, openPicker = false) => {
-    setPlayingTarget(null);
-    setPrintTarget(null);
-    setStudioDraft(makeFreshActivity(user, uiLang, templateId ?? 'quiz'));
-    setStudioOpenPicker(openPicker);
-    setActiveTab('studio');
-  };
 
   const mainContent = useMemo(() => {
     if (printTarget) {
@@ -970,34 +1231,66 @@ function QalamPlayPlatform() {
     }
 
     if (playingTarget) {
+      const defaultLearnerName = !user
+        ? uiLang === 'ar'
+          ? 'طالب زائر'
+          : 'Guest Student'
+        : user.displayName;
+      const allowEdit = canEditActivity(user, playingTarget.activity);
+      const allowQuickAssign = canManageClassrooms(user);
+
       return (
         <GamePlayerShell
           activity={playingTarget.activity}
           assignment={playingTarget.assignment}
-          studentName={user.displayName}
-          userId={user.id}
+          studentName={defaultLearnerName}
+          userId={user?.id ?? 'guest'}
           uiLang={uiLang}
           autoStart={playingTarget.autoStart}
           submissions={submissions}
-          classrooms={classrooms}
+          classrooms={allowQuickAssign ? classrooms : []}
           onExit={() => setPlayingTarget(null)}
-          onEdit={() => {
-            setStudioDraft(playingTarget.activity);
-            setStudioOpenPicker(false);
-            setPlayingTarget(null);
-            setActiveTab('studio');
-          }}
+          onEdit={
+            allowEdit
+              ? () => {
+                  setShowLanding(false);
+                  setStudioDraft(playingTarget.activity);
+                  setStudioOpenPicker(false);
+                  setPlayingTarget(null);
+                  setActiveTab('studio');
+                }
+              : undefined
+          }
           onPrint={() => {
             setPrintTarget(playingTarget.activity);
             setPlayingTarget(null);
           }}
           onSubmitResult={handleSubmitResult}
-          onQuickAssign={handleCreateAssignment}
+          onQuickAssign={allowQuickAssign ? handleCreateAssignment : undefined}
         />
       );
     }
 
-    switch (activeTab) {
+    if (!user) {
+      return null;
+    }
+
+    const effectiveTab = resolvePermittedTab(user, activeTab);
+
+    switch (effectiveTab) {
+      case 'student_home':
+        return (
+          <StudentPortalView
+            user={user}
+            uiLang={uiLang}
+            activities={activities}
+            classrooms={classrooms}
+            assignments={assignments}
+            submissions={submissions}
+            onPlayActivity={(act, asg) => setPlayingTarget({ activity: act, assignment: asg })}
+            onOpenCommunity={() => setActiveTab('community')}
+          />
+        );
       case 'dashboard':
         return (
           <DashboardView
@@ -1018,7 +1311,7 @@ function QalamPlayPlatform() {
               if (tab === 'studio') {
                 openStudioWithTemplate(undefined, true);
               } else {
-                setActiveTab(tab);
+                setActiveTab(resolvePermittedTab(user, tab));
               }
             }}
           />
@@ -1028,15 +1321,16 @@ function QalamPlayPlatform() {
         return (
           <ActivityLibraryView
             uiLang={uiLang}
-            userId={user.id}
-            initialTab={activeTab === 'my_activities' ? 'mine' : 'public'}
+            user={user}
+            initialTab={effectiveTab === 'my_activities' ? 'mine' : 'public'}
             activities={activities}
-            classrooms={classrooms}
+            classrooms={canManageClassrooms(user) ? classrooms : []}
             favoriteIds={favoriteIds}
             collections={collections}
             cachedOfflineIds={cachedOfflineIds}
             onPlay={(act) => setPlayingTarget({ activity: act })}
             onEdit={(act) => {
+              if (!canEditActivity(user, act)) return;
               setStudioDraft(act);
               setStudioOpenPicker(false);
               setActiveTab('studio');
@@ -1047,6 +1341,7 @@ function QalamPlayPlatform() {
             onToggleFavorite={handleToggleFavorite}
             onToggleOfflineCache={handleToggleOfflineCache}
             onCreateCollection={(name) => {
+              if (!canCreateActivities(user)) return;
               const now = new Date().toISOString();
               setCollections((prev) => [
                 {
@@ -1061,6 +1356,7 @@ function QalamPlayPlatform() {
               ]);
             }}
             onAddToCollection={(colId, actId) => {
+              if (!canCreateActivities(user)) return;
               setCollections((prev) =>
                 prev.map((c) =>
                   c.id === colId && !c.activityIds.includes(actId)
@@ -1129,6 +1425,21 @@ function QalamPlayPlatform() {
             }}
           />
         );
+      case 'admin':
+        return (
+          <AdminConsoleView
+            uiLang={uiLang}
+            currentUser={user}
+            getAuthHeaders={getAuthHeaders}
+            onEditInStudio={(act) => {
+              setStudioDraft(act);
+              setStudioOpenPicker(false);
+              setActiveTab('studio');
+            }}
+            onPlayActivity={(act) => setPlayingTarget({ activity: act })}
+            onActivitiesMutated={refreshServerActivities}
+          />
+        );
       case 'billing':
         return (
           <BillingView
@@ -1143,17 +1454,16 @@ function QalamPlayPlatform() {
           <AuthSettingsView
             uiLang={uiLang}
             user={user}
+            hasPlatformAdmin={hasPlatformAdmin}
             isOnline={isOnline}
             cachedCount={cachedOfflineIds.length}
             pendingSyncCount={pendingSyncCount}
-            onGoogleSignIn={async () => {
-              await signInWithGoogle();
-            }}
+            onGoogleSignIn={handleGoogleSignIn}
             onLocalLogin={handleLocalLogin}
             onLocalRegister={handleLocalRegister}
             onPasswordRecover={handlePasswordRecover}
+            onClaimAdmin={handleClaimAdmin}
             onSignOut={handleSignOut}
-            onSwitchDemoRole={(role) => setUser((prev) => ({ ...prev, role, isDemo: true }))}
             onUpdateProfile={handleUpdateProfile}
             onSyncPendingOffline={syncPendingOffline}
           />
@@ -1166,42 +1476,181 @@ function QalamPlayPlatform() {
     cachedOfflineIds,
     classrooms,
     collections,
-    dict,
     favoriteIds,
+    getAuthHeaders,
+    hasPlatformAdmin,
     isOnline,
     localToken,
+    openStudioWithTemplate,
     pendingSyncCount,
     playingTarget,
     printTarget,
+    refreshServerActivities,
     studioDraft,
     studioOpenPicker,
     submissions,
+    syncPendingOffline,
     uiLang,
     user,
   ]);
 
-  return (
-    <AppShell
+  const authGateModalNode = (
+    <AuthGateModal
+      open={authModalOpen}
+      initialTab={authModalTab}
       uiLang={uiLang}
-      darkMode={darkMode}
-      activeTab={activeTab}
-      user={user}
-      isOnline={isOnline}
-      notifications={notifications}
-      onChangeTab={(tab) => {
-        setPlayingTarget(null);
-        setPrintTarget(null);
-        setActiveTab(tab);
+      onClose={() => {
+        setAuthModalOpen(false);
+        setPendingIntent(null);
       }}
-      onToggleLang={() => setUiLang((l) => (l === 'en' ? 'ar' : 'en'))}
-      onToggleTheme={() => setDarkMode((d) => !d)}
-      onCreateNew={() => openStudioWithTemplate(undefined, true)}
-      onMarkAllRead={() =>
-        setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-      }
-    >
-      {mainContent}
-    </AppShell>
+      onGoogleSignIn={handleGoogleSignIn}
+      onLocalLogin={handleLocalLogin}
+      onLocalRegister={handleLocalRegister}
+      onPasswordRecover={handlePasswordRecover}
+    />
+  );
+
+  // Enforce Mandatory Sign-In before entering AppShell
+  if (showLanding || !user) {
+    if (playingTarget || printTarget) {
+      const isAr = uiLang === 'ar';
+      const BackArrow = isAr ? ArrowRight : ArrowLeft;
+      const isLearner = Boolean(user && isLearnerOnlyRole(user.role));
+      return (
+        <>
+          <div
+            dir={isAr ? 'rtl' : 'ltr'}
+            className="min-h-screen bg-[#F4F5FA] text-[#222B52] dark:bg-slate-950 dark:text-slate-100 font-sans"
+          >
+            <header className="no-print sticky top-0 z-30 border-b border-[#E6E8F0] bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
+              <div className="mx-auto flex h-16 max-w-[1380px] items-center justify-between gap-3 px-4 sm:px-6">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlayingTarget(null);
+                      setPrintTarget(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E6E8F0] bg-white px-3 py-1.5 text-xs font-bold text-[#222B52] hover:border-[#6657E8] hover:text-[#6657E8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition cursor-pointer"
+                  >
+                    <BackArrow className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'العودة إلى الرئيسية' : 'Back to Home'}</span>
+                  </button>
+                  <div className="hidden sm:block">
+                    <RaqenLogo size="sm" variant="horizontal" uiLang={uiLang} />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDarkMode((d) => !d)}
+                    aria-label={darkMode ? dict.themeLight : dict.themeDark}
+                    className="p-2 rounded-xl border border-[#E6E8F0] bg-white text-[#69718B] dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    {darkMode ? <Sun className="h-4 w-4 text-[#FFB84D]" /> : <Moon className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUiLang((l) => (l === 'en' ? 'ar' : 'en'))}
+                    className="px-2.5 py-1.5 rounded-xl border border-[#E6E8F0] bg-white text-xs font-bold text-[#6657E8] dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    {isAr ? 'EN' : 'عربي'}
+                  </button>
+                  {user ? (
+                    <button
+                      type="button"
+                      onClick={() => handleEnterWorkspace(isLearner ? 'student_home' : 'dashboard')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6657E8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#5748D6] transition cursor-pointer"
+                    >
+                      <LayoutDashboard className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">
+                        {isLearner ? dict.navStudentHome : isAr ? 'لوحة المعلم' : 'Teacher Workspace'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalTab('login');
+                        setAuthModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6657E8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#5748D6] transition cursor-pointer"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      <span>{dict.signIn}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            <main className="mx-auto max-w-[1380px] p-4 sm:p-6 lg:p-8">{mainContent}</main>
+          </div>
+          {authGateModalNode}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <LandingView
+          uiLang={uiLang}
+          darkMode={darkMode}
+          user={user}
+          activities={activities}
+          classrooms={classrooms}
+          assignments={assignments}
+          onToggleLang={() => setUiLang((l) => (l === 'en' ? 'ar' : 'en'))}
+          onToggleTheme={() => setDarkMode((d) => !d)}
+          onOpenAuth={(mode = 'login') => {
+            setPendingIntent(null);
+            setAuthModalTab(mode);
+            setAuthModalOpen(true);
+          }}
+          onEnterWorkspace={handleEnterWorkspace}
+          onCreateActivity={(tplId) => openStudioWithTemplate(tplId, !tplId)}
+          onPlayActivity={(act, overrideTpl, asg) =>
+            setPlayingTarget({
+              activity: overrideTpl ? { ...act, templateId: overrideTpl } : act,
+              assignment: asg,
+            })
+          }
+        />
+        {authGateModalNode}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AppShell
+        uiLang={uiLang}
+        darkMode={darkMode}
+        activeTab={resolvePermittedTab(user, activeTab)}
+        user={user}
+        isOnline={isOnline}
+        notifications={notifications}
+        onChangeTab={(tab) => {
+          setPlayingTarget(null);
+          setPrintTarget(null);
+          setActiveTab(resolvePermittedTab(user, tab));
+        }}
+        onToggleLang={() => setUiLang((l) => (l === 'en' ? 'ar' : 'en'))}
+        onToggleTheme={() => setDarkMode((d) => !d)}
+        onCreateNew={() => openStudioWithTemplate(undefined, true)}
+        onMarkAllRead={() => setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}
+        onSignOut={handleSignOut}
+        onGoHome={() => {
+          setPlayingTarget(null);
+          setPrintTarget(null);
+          setShowLanding(true);
+        }}
+      >
+        {mainContent}
+      </AppShell>
+      {authGateModalNode}
+    </>
   );
 }
 

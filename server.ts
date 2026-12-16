@@ -7,6 +7,8 @@ import cookieParser from 'cookie-parser';
 import { createServer as createViteServer } from 'vite';
 import {
   ActivityInputSchema,
+  AdminActivityModerateSchema,
+  AdminUserUpdateSchema,
   AiGenerateRequestSchema,
   AssignmentInputSchema,
   ClassroomInputSchema,
@@ -15,6 +17,19 @@ import {
   RegisterSchema,
   SubmissionInputSchema,
 } from './shared/validation.ts';
+import {
+  ALL_USER_ROLES,
+  PLATFORM_ADMIN_EMAIL,
+  canAssignRole,
+  canCreateActivities,
+  canDeleteActivity,
+  canEditActivity,
+  canManageClassrooms,
+  canManageUsers,
+  canModerateContent,
+  canUseAiAssistant,
+  isPlatformAdminUser,
+} from './shared/permissions.ts';
 import {
   attachAuth,
   clearSessionCookie,
@@ -29,8 +44,26 @@ import {
 import { generateEducationalActivity } from './server/ai.ts';
 import { assetStorage } from './server/assets.ts';
 import { createCheckoutIntent, getSampleInvoices, SUBSCRIPTION_PLANS } from './server/billing.ts';
-import { serverStore } from './server/store.ts';
+import { serverStore, type StoredUserRecord } from './server/store.ts';
 import type { Activity, Assignment, Classroom, GameSubmission } from './shared/types.ts';
+
+function toSafeUser(user: StoredUserRecord) {
+  const isPlatformAdmin =
+    Boolean(user.isPlatformAdmin) || user.email.trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    role: user.role,
+    orgId: user.orgId,
+    orgName: user.orgName,
+    language: user.language,
+    planTier: user.planTier,
+    status: user.status ?? 'active',
+    isPlatformAdmin,
+    createdAt: user.createdAt,
+  };
+}
 
 dotenv.config();
 
@@ -77,20 +110,24 @@ app.post('/api/v1/auth/register', rateLimit(20), (req, res) => {
     return;
   }
   const { email, password, displayName, role, language, orgName } = parsed.data;
-  if (serverStore.findUserByEmail(email)) {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (serverStore.findUserByEmail(normalizedEmail)) {
     res.status(409).json({ error: 'An account with this email already exists.' });
     return;
   }
+  const isRootAdmin = normalizedEmail === PLATFORM_ADMIN_EMAIL;
   const id = `usr_${crypto.randomUUID().slice(0, 12)}`;
   const user = serverStore.createUser({
     id,
-    email: email.trim().toLowerCase(),
+    email: normalizedEmail,
     passwordHash: hashPassword(password),
     displayName: displayName.trim(),
-    role,
+    role: isRootAdmin ? 'org_admin' : role,
     orgName: orgName?.trim(),
     language,
     planTier: 'free',
+    status: 'active',
+    isPlatformAdmin: isRootAdmin,
     createdAt: new Date().toISOString(),
   });
   const token = signSessionToken({
@@ -99,21 +136,13 @@ app.post('/api/v1/auth/register', rateLimit(20), (req, res) => {
     displayName: user.displayName,
     role: user.role,
     orgId: user.orgId,
+    isPlatformAdmin: user.isPlatformAdmin,
   });
   setSessionCookie(res, token);
   serverStore.logAudit(user.id, 'auth.register', 'user', user.id);
   res.status(201).json({
     token,
-    user: {
-      id: user.id,
-      email: user.email,
-      displayName: user.displayName,
-      role: user.role,
-      orgName: user.orgName,
-      language: user.language,
-      planTier: user.planTier,
-      createdAt: user.createdAt,
-    },
+    user: toSafeUser(user),
   });
 });
 
@@ -129,27 +158,23 @@ app.post('/api/v1/auth/login', rateLimit(30), (req, res) => {
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
+  if (user.status === 'suspended') {
+    res.status(403).json({ error: 'Account is suspended. Please contact your platform administrator.' });
+    return;
+  }
   const token = signSessionToken({
     userId: user.id,
     email: user.email,
     displayName: user.displayName,
     role: user.role,
     orgId: user.orgId,
+    isPlatformAdmin: Boolean(user.isPlatformAdmin || user.email.toLowerCase() === PLATFORM_ADMIN_EMAIL),
   });
   setSessionCookie(res, token);
   serverStore.logAudit(user.id, 'auth.login', 'user', user.id);
   res.json({
     token,
-    user: {
-      id: user.id,
-      email: user.email,
-      displayName: user.displayName,
-      role: user.role,
-      orgName: user.orgName,
-      language: user.language,
-      planTier: user.planTier,
-      createdAt: user.createdAt,
-    },
+    user: toSafeUser(user),
   });
 });
 
@@ -164,7 +189,6 @@ app.post('/api/v1/auth/recover', rateLimit(10), (req, res) => {
     res.status(400).json({ error: 'Please enter a valid email address.' });
     return;
   }
-  // Never reveal whether an account exists
   res.json({
     ok: true,
     message: 'If an account matches this email, password recovery instructions have been queued.',
@@ -172,33 +196,73 @@ app.post('/api/v1/auth/recover', rateLimit(10), (req, res) => {
 });
 
 app.get('/api/v1/auth/me', (req: AuthenticatedRequest, res) => {
+  const hasPlatformAdmin = serverStore.hasPlatformAdmin();
   if (!req.authUser) {
-    res.json({ authenticated: false, user: null });
+    res.json({ authenticated: false, user: null, hasPlatformAdmin });
     return;
   }
   const local = serverStore.findUserById(req.authUser.id);
   res.json({
+    authenticated: true,
+    hasPlatformAdmin,
     user: local
-      ? {
-          id: local.id,
-          email: local.email,
-          displayName: local.displayName,
-          role: local.role,
-          orgName: local.orgName,
-          language: local.language,
-          planTier: local.planTier,
-          createdAt: local.createdAt,
-        }
+      ? toSafeUser(local)
       : {
           id: req.authUser.id,
           email: req.authUser.email,
           displayName: req.authUser.displayName,
           role: req.authUser.role,
-          language: 'en',
+          orgId: req.authUser.orgId,
+          orgName: req.authUser.orgName,
+          language: 'ar',
           planTier: 'free',
+          status: req.authUser.status,
+          isPlatformAdmin: req.authUser.isPlatformAdmin,
           createdAt: new Date().toISOString(),
         },
   });
+});
+
+app.post('/api/v1/auth/claim-admin', requireAuth, (req: AuthenticatedRequest, res) => {
+  const authUser = req.authUser!;
+  const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+  const envPasscode = (process.env.ADMIN_PASSCODE ?? '').trim();
+  const canClaimFirstRun = !serverStore.hasPlatformAdmin();
+  const matchesRootEmail = authUser.email.trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
+  const matchesPasscode = Boolean(envPasscode) && passcode === envPasscode;
+
+  if (!canClaimFirstRun && !matchesRootEmail && !matchesPasscode) {
+    res.status(403).json({ error: 'Platform administrator has already been configured.' });
+    return;
+  }
+
+  const local = serverStore.findUserById(authUser.id);
+  if (!local) {
+    res.status(404).json({ error: 'Local user record not found.' });
+    return;
+  }
+
+  const updated = serverStore.updateUserAdmin(local.id, {
+    role: 'org_admin',
+    isPlatformAdmin: true,
+    status: 'active',
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  const token = signSessionToken({
+    userId: updated.id,
+    email: updated.email,
+    displayName: updated.displayName,
+    role: updated.role,
+    orgId: updated.orgId,
+    isPlatformAdmin: true,
+  });
+  setSessionCookie(res, token);
+  serverStore.logAudit(updated.id, 'auth.claim_admin', 'user', updated.id);
+  res.json({ token, user: toSafeUser(updated) });
 });
 
 app.patch('/api/v1/auth/profile', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -213,25 +277,36 @@ app.patch('/api/v1/auth/profile', requireAuth, (req: AuthenticatedRequest, res) 
     return;
   }
   res.json({
-    user: {
-      id: updated.id,
-      email: updated.email,
-      displayName: updated.displayName,
-      role: updated.role,
-      orgName: updated.orgName,
-      language: updated.language,
-      planTier: updated.planTier,
-      createdAt: updated.createdAt,
-    },
+    user: toSafeUser(updated),
   });
 });
 
 // --- Activities ---
 app.get('/api/v1/activities', (req: AuthenticatedRequest, res) => {
+  if (canModerateContent(req.authUser)) {
+    const all = serverStore.listAllActivities();
+    if (isPlatformAdminUser(req.authUser)) {
+      res.json({ activities: all });
+      return;
+    }
+    res.json({
+      activities: all.filter(
+        (a) =>
+          (a.visibility === 'public' && a.status === 'published') ||
+          a.ownerId === req.authUser!.id ||
+          (req.authUser!.orgId && a.orgId === req.authUser!.orgId),
+      ),
+    });
+    return;
+  }
   res.json({ activities: serverStore.listActivities(req.authUser?.id) });
 });
 
 app.post('/api/v1/activities', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canCreateActivities(req.authUser)) {
+    res.status(403).json({ error: 'Your role does not allow creating or editing activities.' });
+    return;
+  }
   const parsed = ActivityInputSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid activity payload' });
@@ -239,15 +314,17 @@ app.post('/api/v1/activities', requireAuth, (req: AuthenticatedRequest, res) => 
   }
   const now = new Date().toISOString();
   const id = parsed.data.id || `act_${crypto.randomUUID().slice(0, 10)}`;
-  const existing = serverStore
-    .listActivities(req.authUser!.id)
-    .find((a) => a.id === id && a.ownerId === req.authUser!.id);
+  const existing = serverStore.findActivityById(id);
+  if (existing && !canEditActivity(req.authUser, existing)) {
+    res.status(403).json({ error: 'You do not have permission to edit this activity.' });
+    return;
+  }
 
   const activity: Activity = {
     id,
-    ownerId: req.authUser!.id,
-    ownerName: req.authUser!.displayName,
-    orgId: req.authUser!.orgId,
+    ownerId: existing ? existing.ownerId : req.authUser!.id,
+    ownerName: existing ? existing.ownerName : req.authUser!.displayName,
+    orgId: existing ? existing.orgId : req.authUser!.orgId,
     title: parsed.data.title,
     description: parsed.data.description,
     language: parsed.data.language,
@@ -269,11 +346,16 @@ app.post('/api/v1/activities', requireAuth, (req: AuthenticatedRequest, res) => 
 });
 
 app.delete('/api/v1/activities/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const ok = serverStore.deleteActivity(req.params.id, req.authUser!.id);
-  if (!ok) {
-    res.status(404).json({ error: 'Activity not found or unauthorized' });
+  const existing = serverStore.findActivityById(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: 'Activity not found' });
     return;
   }
+  if (!canDeleteActivity(req.authUser, existing)) {
+    res.status(403).json({ error: 'You do not have permission to delete this activity.' });
+    return;
+  }
+  serverStore.deleteActivityAdmin(req.params.id);
   serverStore.logAudit(req.authUser!.id, 'activity.delete', 'activity', req.params.id);
   res.json({ ok: true });
 });
@@ -284,6 +366,10 @@ app.get('/api/v1/classrooms', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.post('/api/v1/classrooms', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canManageClassrooms(req.authUser)) {
+    res.status(403).json({ error: 'Your role does not allow managing classrooms.' });
+    return;
+  }
   const parsed = ClassroomInputSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid classroom' });
@@ -311,6 +397,10 @@ app.get('/api/v1/assignments', requireAuth, (req: AuthenticatedRequest, res) => 
 });
 
 app.post('/api/v1/assignments', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canManageClassrooms(req.authUser)) {
+    res.status(403).json({ error: 'Your role does not allow setting assignments.' });
+    return;
+  }
   const parsed = AssignmentInputSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid assignment' });
@@ -333,6 +423,133 @@ app.post('/api/v1/assignments', requireAuth, (req: AuthenticatedRequest, res) =>
   };
   serverStore.saveAssignment(assignment);
   res.status(201).json({ assignment });
+});
+
+// --- Admin Governance & Content Moderation ---
+app.get('/api/v1/admin/overview', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canManageUsers(req.authUser)) {
+    res.status(403).json({ error: 'Administrator permission required.' });
+    return;
+  }
+  const isPlatform = isPlatformAdminUser(req.authUser);
+  const allUsers = serverStore.listUsers().map(toSafeUser);
+  const allActivities = serverStore.listAllActivities();
+  const users = isPlatform
+    ? allUsers
+    : allUsers.filter(
+        (u) =>
+          (req.authUser!.orgId && u.orgId === req.authUser!.orgId) ||
+          (req.authUser!.orgName && u.orgName === req.authUser!.orgName) ||
+          u.id === req.authUser!.id,
+      );
+  const activities = isPlatform
+    ? allActivities
+    : allActivities.filter(
+        (a) =>
+          (req.authUser!.orgId && a.orgId === req.authUser!.orgId) ||
+          a.ownerId === req.authUser!.id,
+      );
+
+  res.json({
+    users,
+    activities,
+    auditLogs: isPlatform ? serverStore.listAuditLogs(80) : [],
+    assignableRoles: ALL_USER_ROLES.filter((r) => canAssignRole(req.authUser, r)),
+  });
+});
+
+app.patch('/api/v1/admin/users/:userId', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canManageUsers(req.authUser)) {
+    res.status(403).json({ error: 'Administrator permission required.' });
+    return;
+  }
+  const parsed = AdminUserUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid user update payload' });
+    return;
+  }
+  const target = serverStore.findUserById(req.params.userId);
+  if (!target) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+  const isPlatform = isPlatformAdminUser(req.authUser);
+  if (!isPlatform) {
+    const sameOrg =
+      (req.authUser!.orgId && target.orgId === req.authUser!.orgId) ||
+      (req.authUser!.orgName && target.orgName === req.authUser!.orgName);
+    if (!sameOrg || target.isPlatformAdmin) {
+      res.status(403).json({ error: 'You cannot manage accounts outside your organization.' });
+      return;
+    }
+  }
+  if (parsed.data.role && !canAssignRole(req.authUser, parsed.data.role)) {
+    res.status(403).json({ error: 'You do not have permission to assign this role.' });
+    return;
+  }
+  if (parsed.data.status === 'suspended' && target.id === req.authUser!.id) {
+    res.status(400).json({ error: 'You cannot suspend your own account.' });
+    return;
+  }
+  if (target.email.trim().toLowerCase() === PLATFORM_ADMIN_EMAIL && parsed.data.status === 'suspended') {
+    res.status(403).json({ error: 'Root platform administrator cannot be suspended.' });
+    return;
+  }
+
+  const updated = serverStore.updateUserAdmin(target.id, {
+    role: parsed.data.role,
+    status: parsed.data.status,
+    orgName: parsed.data.orgName,
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+  serverStore.logAudit(req.authUser!.id, 'admin.user.update', 'user', target.id);
+  res.json({ user: toSafeUser(updated) });
+});
+
+app.patch('/api/v1/admin/activities/:activityId/moderate', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canModerateContent(req.authUser)) {
+    res.status(403).json({ error: 'Moderator permission required.' });
+    return;
+  }
+  const parsed = AdminActivityModerateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid moderation payload' });
+    return;
+  }
+  const existing = serverStore.findActivityById(req.params.activityId);
+  if (!existing) {
+    res.status(404).json({ error: 'Activity not found' });
+    return;
+  }
+  if (!isPlatformAdminUser(req.authUser) && existing.ownerId !== req.authUser!.id && (!req.authUser!.orgId || existing.orgId !== req.authUser!.orgId)) {
+    res.status(403).json({ error: 'You can only moderate activities inside your organization.' });
+    return;
+  }
+  const updated = serverStore.moderateActivity(existing.id, parsed.data);
+  serverStore.logAudit(req.authUser!.id, 'admin.activity.moderate', 'activity', existing.id);
+  res.json({ activity: updated });
+});
+
+app.delete('/api/v1/admin/activities/:activityId', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canModerateContent(req.authUser)) {
+    res.status(403).json({ error: 'Moderator permission required.' });
+    return;
+  }
+  const existing = serverStore.findActivityById(req.params.activityId);
+  if (!existing) {
+    res.status(404).json({ error: 'Activity not found' });
+    return;
+  }
+  if (!isPlatformAdminUser(req.authUser) && existing.ownerId !== req.authUser!.id && (!req.authUser!.orgId || existing.orgId !== req.authUser!.orgId)) {
+    res.status(403).json({ error: 'You can only remove activities inside your organization.' });
+    return;
+  }
+  serverStore.deleteActivityAdmin(existing.id);
+  serverStore.logAudit(req.authUser!.id, 'admin.activity.delete', 'activity', existing.id);
+  res.json({ ok: true });
 });
 
 // --- Submissions ---
@@ -369,7 +586,11 @@ app.post('/api/v1/submissions', (req: AuthenticatedRequest, res) => {
 });
 
 // --- Server-Side Gemini AI Assistant ---
-app.post('/api/v1/ai/generate', rateLimit(15), async (req: AuthenticatedRequest, res) => {
+app.post('/api/v1/ai/generate', rateLimit(15), requireAuth, async (req: AuthenticatedRequest, res) => {
+  if (!canUseAiAssistant(req.authUser)) {
+    res.status(403).json({ error: 'Only educators and content creators can generate activities.' });
+    return;
+  }
   const parsed = AiGenerateRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid AI request' });
@@ -397,7 +618,11 @@ app.post('/api/v1/ai/generate', rateLimit(15), async (req: AuthenticatedRequest,
 });
 
 // --- Asset Upload & Retrieval ---
-app.post('/api/v1/assets', rateLimit(20), async (req: AuthenticatedRequest, res) => {
+app.post('/api/v1/assets', rateLimit(20), requireAuth, async (req: AuthenticatedRequest, res) => {
+  if (!canCreateActivities(req.authUser)) {
+    res.status(403).json({ error: 'Educator role required to upload media assets.' });
+    return;
+  }
   const { mimeType, base64Data, originalName } = req.body ?? {};
   if (typeof mimeType !== 'string' || typeof base64Data !== 'string') {
     res.status(400).json({ error: 'mimeType and base64Data are required.' });

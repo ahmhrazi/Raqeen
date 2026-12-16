@@ -1,10 +1,24 @@
-type SoundKind = 'correct' | 'wrong' | 'flip' | 'tick' | 'win';
+export type SoundKind =
+  | 'correct'
+  | 'wrong'
+  | 'flip'
+  | 'tick'
+  | 'win'
+  | 'pop'
+  | 'whack'
+  | 'whoosh'
+  | 'coin'
+  | 'combo'
+  | 'countdown'
+  | 'hit';
 
 let audioCtx: AudioContext | null = null;
 
 function getCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctor) return null;
   if (!audioCtx) {
     audioCtx = new Ctor();
@@ -15,58 +29,104 @@ function getCtx(): AudioContext | null {
   return audioCtx;
 }
 
-export function playSound(kind: SoundKind, enabled = true): void {
+function playTone(
+  ctx: AudioContext,
+  opts: {
+    type?: OscillatorType;
+    freqStart: number;
+    freqEnd?: number;
+    delay?: number;
+    duration: number;
+    volume: number;
+  },
+): void {
+  const start = ctx.currentTime + (opts.delay ?? 0);
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = opts.type ?? 'sine';
+  osc.frequency.setValueAtTime(opts.freqStart, start);
+  if (opts.freqEnd && opts.freqEnd !== opts.freqStart) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.freqEnd), start + opts.duration * 0.85);
+  }
+  gain.gain.setValueAtTime(0.001, start);
+  gain.gain.linearRampToValueAtTime(opts.volume, start + Math.min(0.015, opts.duration * 0.2));
+  gain.gain.exponentialRampToValueAtTime(0.0008, start + opts.duration);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start + opts.duration + 0.02);
+}
+
+export function playSound(kind: SoundKind, enabled = true, combo = 1): void {
   if (!enabled) return;
   const ctx = getCtx();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.connect(gain);
-  gain.connect(ctx.destination);
+  const comboBoost = 1 + Math.min(Math.max(0, combo - 1), 6) * 0.06;
 
-  if (kind === 'correct') {
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(523.25, now);
-    osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.12);
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.start(now);
-    osc.stop(now + 0.25);
-  } else if (kind === 'wrong') {
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(220, now);
-    osc.frequency.linearRampToValueAtTime(155, now + 0.18);
-    gain.gain.setValueAtTime(0.1, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    osc.start(now);
-    osc.stop(now + 0.23);
-  } else if (kind === 'flip') {
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(360, now);
-    osc.frequency.exponentialRampToValueAtTime(480, now + 0.06);
-    gain.gain.setValueAtTime(0.06, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    osc.start(now);
-    osc.stop(now + 0.09);
-  } else if (kind === 'tick') {
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(700, now);
-    gain.gain.setValueAtTime(0.03, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-    osc.start(now);
-    osc.stop(now + 0.045);
-  } else if (kind === 'win') {
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(523.25, now);
-    osc.frequency.setValueAtTime(659.25, now + 0.1);
-    osc.frequency.setValueAtTime(783.99, now + 0.2);
-    osc.frequency.setValueAtTime(1046.5, now + 0.3);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
-    osc.start(now);
-    osc.stop(now + 0.55);
+  switch (kind) {
+    case 'correct': {
+      playTone(ctx, { type: 'triangle', freqStart: 523.25 * comboBoost, duration: 0.14, volume: 0.1 });
+      playTone(ctx, { type: 'sine', freqStart: 659.25 * comboBoost, delay: 0.06, duration: 0.16, volume: 0.11 });
+      playTone(ctx, { type: 'sine', freqStart: 783.99 * comboBoost, delay: 0.12, duration: 0.22, volume: 0.09 });
+      break;
+    }
+    case 'combo': {
+      playTone(ctx, { type: 'sine', freqStart: 659.25 * comboBoost, duration: 0.12, volume: 0.1 });
+      playTone(ctx, { type: 'triangle', freqStart: 987.77 * comboBoost, delay: 0.07, duration: 0.18, volume: 0.11 });
+      playTone(ctx, { type: 'sine', freqStart: 1318.5 * comboBoost, delay: 0.14, duration: 0.25, volume: 0.08 });
+      break;
+    }
+    case 'coin': {
+      playTone(ctx, { type: 'sine', freqStart: 987.77, duration: 0.08, volume: 0.08 });
+      playTone(ctx, { type: 'sine', freqStart: 1318.51, delay: 0.06, duration: 0.18, volume: 0.09 });
+      break;
+    }
+    case 'pop': {
+      playTone(ctx, { type: 'sine', freqStart: 420, freqEnd: 880, duration: 0.07, volume: 0.12 });
+      playTone(ctx, { type: 'triangle', freqStart: 190, freqEnd: 90, delay: 0.01, duration: 0.08, volume: 0.08 });
+      break;
+    }
+    case 'whack': {
+      playTone(ctx, { type: 'triangle', freqStart: 280, freqEnd: 95, duration: 0.1, volume: 0.14 });
+      playTone(ctx, { type: 'sine', freqStart: 540, freqEnd: 740, delay: 0.03, duration: 0.09, volume: 0.07 });
+      break;
+    }
+    case 'whoosh': {
+      playTone(ctx, { type: 'sine', freqStart: 240, freqEnd: 520, duration: 0.14, volume: 0.06 });
+      break;
+    }
+    case 'hit':
+    case 'wrong': {
+      playTone(ctx, { type: 'sawtooth', freqStart: 210, freqEnd: 135, duration: 0.16, volume: 0.075 });
+      playTone(ctx, { type: 'triangle', freqStart: 155, freqEnd: 110, delay: 0.08, duration: 0.2, volume: 0.08 });
+      break;
+    }
+    case 'flip': {
+      playTone(ctx, { type: 'sine', freqStart: 360, freqEnd: 520, duration: 0.07, volume: 0.06 });
+      break;
+    }
+    case 'tick': {
+      playTone(ctx, { type: 'triangle', freqStart: 860, freqEnd: 620, duration: 0.035, volume: 0.045 });
+      break;
+    }
+    case 'countdown': {
+      playTone(ctx, { type: 'sine', freqStart: 660, duration: 0.09, volume: 0.07 });
+      break;
+    }
+    case 'win': {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((freq, idx) => {
+        playTone(ctx, {
+          type: idx === notes.length - 1 ? 'triangle' : 'sine',
+          freqStart: freq,
+          delay: idx * 0.09,
+          duration: idx === notes.length - 1 ? 0.42 : 0.16,
+          volume: 0.11,
+        });
+      });
+      break;
+    }
   }
 }
 

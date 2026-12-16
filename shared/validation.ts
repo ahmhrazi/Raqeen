@@ -10,13 +10,21 @@ export const RoleSchema = z.enum([
   'parent',
 ]);
 
+export const SelfRegisterRoleSchema = z.enum([
+  'teacher',
+  'student',
+  'trainer',
+  'content_creator',
+  'parent',
+]);
+
 export const LanguageSchema = z.enum(['en', 'ar']);
 
 export const RegisterSchema = z.object({
   email: z.string().email().max(254),
   password: z.string().min(8).max(128),
   displayName: z.string().min(2).max(120),
-  role: RoleSchema.default('teacher'),
+  role: SelfRegisterRoleSchema.default('teacher'),
   language: LanguageSchema.default('ar'),
   orgName: z.string().max(160).optional(),
 });
@@ -30,6 +38,17 @@ export const ProfileUpdateSchema = z.object({
   displayName: z.string().min(2).max(120).optional(),
   language: LanguageSchema.optional(),
   orgName: z.string().max(160).optional(),
+});
+
+export const AdminUserUpdateSchema = z.object({
+  role: RoleSchema.optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+  orgName: z.string().max(160).optional(),
+});
+
+export const AdminActivityModerateSchema = z.object({
+  visibility: z.enum(['private', 'organization', 'public']).optional(),
+  status: z.enum(['draft', 'published', 'archived']).optional(),
 });
 
 export const ActivityInputSchema = z.object({

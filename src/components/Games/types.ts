@@ -1,4 +1,11 @@
-import type { Activity, ActivityContent, LanguageCode, QuestionAttempt, TemplateId } from '../../../shared/types.ts';
+import type {
+  Activity,
+  ActivityContent,
+  LanguageCode,
+  QuestionAttempt,
+  StageThemeId,
+  TemplateId,
+} from '../../../shared/types.ts';
 
 export interface GameEngineProps {
   activity: Activity;
@@ -6,5 +13,6 @@ export interface GameEngineProps {
   templateId: TemplateId;
   uiLang: LanguageCode;
   soundEnabled: boolean;
+  stageTheme?: StageThemeId;
   onComplete: (attempts: QuestionAttempt[], durationMs: number) => void;
 }

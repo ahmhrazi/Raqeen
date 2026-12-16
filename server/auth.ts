@@ -3,7 +3,9 @@ import type { Request, Response, NextFunction } from 'express';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
-import type { UserRole } from '../shared/types.ts';
+import type { AccountStatus, UserRole } from '../shared/types.ts';
+import { PLATFORM_ADMIN_EMAIL } from '../shared/permissions.ts';
+import { serverStore } from './store.ts';
 
 const adminApp = getApps().length
   ? getApp()
@@ -22,6 +24,7 @@ export interface SessionPayload {
   displayName: string;
   role: UserRole;
   orgId?: string;
+  isPlatformAdmin?: boolean;
   exp: number;
 }
 
@@ -32,6 +35,9 @@ export interface AuthenticatedRequest extends Request {
     displayName: string;
     role: UserRole;
     orgId?: string;
+    orgName?: string;
+    status: AccountStatus;
+    isPlatformAdmin: boolean;
     provider: 'local' | 'firebase';
   };
 }
@@ -110,28 +116,60 @@ export function clearSessionCookie(res: Response): void {
   });
 }
 
+function hydrateLocalAuthUser(localSession: SessionPayload): AuthenticatedRequest['authUser'] {
+  const stored = serverStore.findUserById(localSession.userId);
+  if (stored) {
+    const isAdmin =
+      Boolean(stored.isPlatformAdmin) ||
+      stored.email.trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
+    return {
+      id: stored.id,
+      email: stored.email,
+      displayName: stored.displayName,
+      role: stored.role,
+      orgId: stored.orgId,
+      orgName: stored.orgName,
+      status: stored.status ?? 'active',
+      isPlatformAdmin: isAdmin,
+      provider: 'local',
+    };
+  }
+  const isAdmin =
+    Boolean(localSession.isPlatformAdmin) ||
+    localSession.email.trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
+  return {
+    id: localSession.userId,
+    email: localSession.email,
+    displayName: localSession.displayName,
+    role: localSession.role,
+    orgId: localSession.orgId,
+    status: 'active',
+    isPlatformAdmin: isAdmin,
+    provider: 'local',
+  };
+}
+
 export async function extractAuthUser(req: AuthenticatedRequest): Promise<AuthenticatedRequest['authUser']> {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
     const localSession = verifySessionToken(token);
     if (localSession) {
-      return {
-        id: localSession.userId,
-        email: localSession.email,
-        displayName: localSession.displayName,
-        role: localSession.role,
-        orgId: localSession.orgId,
-        provider: 'local',
-      };
+      return hydrateLocalAuthUser(localSession);
     }
     try {
       const decoded = await adminAuth.verifyIdToken(token);
+      const email = decoded.email ?? '';
+      const isAdmin =
+        decoded.email_verified === true &&
+        email.trim().toLowerCase() === PLATFORM_ADMIN_EMAIL;
       return {
         id: decoded.uid,
-        email: decoded.email ?? '',
-        displayName: decoded.name ?? decoded.email ?? 'Educator',
-        role: 'teacher',
+        email,
+        displayName: decoded.name ?? email ?? 'Educator',
+        role: isAdmin ? 'org_admin' : 'teacher',
+        status: 'active',
+        isPlatformAdmin: isAdmin,
         provider: 'firebase',
       };
     } catch {
@@ -143,14 +181,7 @@ export async function extractAuthUser(req: AuthenticatedRequest): Promise<Authen
   if (typeof cookieToken === 'string') {
     const localSession = verifySessionToken(cookieToken);
     if (localSession) {
-      return {
-        id: localSession.userId,
-        email: localSession.email,
-        displayName: localSession.displayName,
-        role: localSession.role,
-        orgId: localSession.orgId,
-        provider: 'local',
-      };
+      return hydrateLocalAuthUser(localSession);
     }
   }
   return undefined;
@@ -175,6 +206,10 @@ export const requireAuth = async (
   }
   if (!req.authUser) {
     res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (req.authUser.status === 'suspended') {
+    res.status(403).json({ error: 'Account is suspended by an administrator.' });
     return;
   }
   next();

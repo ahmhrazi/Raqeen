@@ -37,7 +37,7 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserPublic(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'language', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'role', 'orgId', 'language', 'avatarUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'orgId', 'language', 'avatarUrl', 'status', 'createdAt', 'updatedAt'])
         && data.uid == userId
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -45,6 +45,7 @@ service cloud.firestore {
         && (!('orgId' in data) || (data.orgId is string && data.orgId.size() <= 128))
         && data.language in ['en', 'ar']
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 512))
+        && (!('status' in data) || data.status in ['active', 'suspended'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -187,7 +188,6 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // Users public profiles (non-PII)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -195,6 +195,7 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserPublic(incoming(), userId)
         && incoming().role in ['teacher', 'student', 'trainer', 'content_creator', 'parent']
+        && (!('status' in incoming()) || incoming().status == 'active')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
@@ -212,7 +213,6 @@ service cloud.firestore {
         );
       allow delete: if isAdmin();
 
-      // Strictly isolated PII subcollection
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) || isAdmin();
@@ -234,7 +234,6 @@ service cloud.firestore {
       }
     }
 
-    // Organizations
     match /organizations/{orgId} {
       allow get: if isSignedIn() && isValidId(orgId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
@@ -258,7 +257,6 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(orgId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Activities (Public published activities are readable by signed-in users, private owned by owner)
     match /activities/{activityId} {
       allow get: if isValidId(activityId) && (
         (existing().visibility == 'public' && existing().status == 'published') ||
@@ -293,7 +291,6 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(activityId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Classrooms
     match /classrooms/{classroomId} {
       allow get: if isSignedIn() && isValidId(classroomId) && (
         existing().ownerId == request.auth.uid ||
@@ -325,7 +322,6 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(classroomId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Assignments
     match /assignments/{assignmentId} {
       allow get: if isSignedIn() && isValidId(assignmentId) && (
         existing().ownerId == request.auth.uid ||
@@ -356,7 +352,6 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(assignmentId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Submissions
     match /submissions/{submissionId} {
       allow get: if isSignedIn() && isValidId(submissionId) && (
         existing().userId == request.auth.uid ||
@@ -386,7 +381,6 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Collections
     match /collections/{collectionId} {
       allow get: if isSignedIn() && isValidId(collectionId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
@@ -410,7 +404,6 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(collectionId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // Notifications
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
@@ -430,6 +423,28 @@ service cloud.firestore {
           (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
         );
       allow delete: if isSignedIn() && isValidId(notificationId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['id', 'actorId', 'action', 'targetType', 'targetId', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'actorId', 'action', 'targetType', 'targetId', 'createdAt'])
+        && incoming().id == logId
+        && incoming().actorId == request.auth.uid
+        && incoming().action is string && incoming().action.size() >= 1 && incoming().action.size() <= 80
+        && incoming().targetType is string && incoming().targetType.size() >= 1 && incoming().targetType.size() <= 40
+        && incoming().targetId is string && incoming().targetId.size() >= 1 && incoming().targetId.size() <= 128
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

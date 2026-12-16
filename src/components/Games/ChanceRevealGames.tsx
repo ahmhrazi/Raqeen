@@ -70,18 +70,23 @@ const SpinWheelView: React.FC<{
   const spin = () => {
     if (spinning || activeItem || activeSlices.length === 0) return;
     setSpinning(true);
-    playSound('flip', soundEnabled);
+    playSound('whoosh', soundEnabled);
     const chosenIndex = Math.floor(Math.random() * activeSlices.length);
     const targetSliceCenter = chosenIndex * sliceDeg + sliceDeg / 2;
     const extraSpins = 360 * 6;
     const nextRotation = rotation + extraSpins + (360 - (rotation % 360)) + (360 - targetSliceCenter);
     setRotation(nextRotation);
 
+    const tickDelays = [120, 260, 440, 660, 930, 1260, 1650, 2050];
+    tickDelays.forEach((delay) => {
+      window.setTimeout(() => playSound('tick', soundEnabled), delay);
+    });
+
     window.setTimeout(() => {
       setSpinning(false);
       setActiveItem(activeSlices[chosenIndex]);
       setSelectedOpt(null);
-      playSound('tick', soundEnabled);
+      playSound('coin', soundEnabled);
     }, 2400);
   };
 

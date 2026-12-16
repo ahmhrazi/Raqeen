@@ -225,6 +225,22 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
     return () => window.clearInterval(timer);
   }, [phase, runKey]);
 
+  useEffect(() => {
+    if (phase !== 'intro') return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (e.key === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        startPlay();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const toggleFullscreen = async () => {
     if (isFullscreen) {
       if (document.fullscreenElement) {
@@ -329,6 +345,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
       templateId: activeTemplateId,
       uiLang,
       soundEnabled,
+      stageTheme,
       onComplete: handleComplete,
     };
 
@@ -489,7 +506,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
             {/* Stage Inner HUD Bar (Title / Timer / Sound / Fullscreen) */}
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="rounded-lg bg-black/15 px-2.5 py-1 text-xs font-bold backdrop-blur-xs">
+                <span className="stage-card rounded-lg border px-2.5 py-1 text-xs font-bold">
                   {isAr ? activeTemplate.nameAr : activeTemplate.nameEn}
                 </span>
                 {phase === 'playing' && displayedSec !== null && (
@@ -588,12 +605,29 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
 
               {phase === 'results' && results && (
                 <div className="mx-auto w-full max-w-3xl space-y-5">
-                  <div className="stage-card rounded-2xl border p-7 text-center shadow-lg">
+                  <div className="stage-card relative overflow-hidden rounded-2xl border p-7 text-center shadow-lg">
+                    {results.accuracy >= 60 && (
+                      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 flex justify-around">
+                        {['#6657E8', '#23B99A', '#FFB84D', '#FF7185', '#38BDF8', '#6657E8'].map((c, idx) => (
+                          <span
+                            key={idx}
+                            className="animate-confetti-drop h-2.5 w-2.5 rounded-xs"
+                            style={{ backgroundColor: c, animationDelay: `${idx * 90}ms` }}
+                          />
+                        ))}
+                      </div>
+                    )}
                     <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-500">
                       <Trophy className="h-7 w-7" />
                     </div>
                     <h3 className="stage-text text-2xl font-extrabold">
-                      {isAr ? 'اكتمل النشاط!' : 'Game Complete'}
+                      {results.accuracy >= 85
+                        ? isAr
+                          ? 'أداء أسطوري!'
+                          : 'Outstanding Victory!'
+                        : isAr
+                          ? 'اكتمل التحدي!'
+                          : 'Challenge Complete!'}
                     </h3>
                     <p className="stage-subtext mt-1 text-xs">
                       {saveState === 'saved'
@@ -941,6 +975,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                         setRunKey((k) => k + 1);
                         setElapsedSec(0);
                       }
+                      stageContainerRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
                     }}
                     className={`flex w-full items-center gap-2.5 rounded-xl border p-2 text-start text-xs font-bold transition ${
                       active

@@ -325,6 +325,7 @@ export const ActivityStudioView: React.FC<ActivityStudioViewProps> = ({
       });
       const res = await fetch('/api/v1/assets', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'QalamPlay' },
         body: JSON.stringify({
           mimeType: file.type,

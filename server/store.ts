@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AccountStatus,
   Activity,
   ActivityVersion,
   Assignment,
@@ -23,6 +24,8 @@ export interface StoredUserRecord {
   orgName?: string;
   language: 'en' | 'ar';
   planTier: 'free' | 'educator_pro' | 'institution';
+  status?: AccountStatus;
+  isPlatformAdmin?: boolean;
   createdAt: string;
 }
 
@@ -114,6 +117,14 @@ class ServerStore {
     return this.db.users.find((u) => u.id === id);
   }
 
+  listUsers(): StoredUserRecord[] {
+    return this.db.users;
+  }
+
+  hasPlatformAdmin(): boolean {
+    return this.db.users.some((u) => Boolean(u.isPlatformAdmin));
+  }
+
   createUser(user: StoredUserRecord): StoredUserRecord {
     this.db.users.push(user);
     this.persist();
@@ -130,10 +141,33 @@ class ServerStore {
     return user;
   }
 
+  updateUserAdmin(
+    id: string,
+    patch: Partial<Pick<StoredUserRecord, 'role' | 'status' | 'orgName' | 'orgId' | 'isPlatformAdmin'>>,
+  ): StoredUserRecord | undefined {
+    const user = this.db.users.find((u) => u.id === id);
+    if (!user) return undefined;
+    if (patch.role !== undefined) user.role = patch.role;
+    if (patch.status !== undefined) user.status = patch.status;
+    if (patch.orgName !== undefined) user.orgName = patch.orgName;
+    if (patch.orgId !== undefined) user.orgId = patch.orgId;
+    if (patch.isPlatformAdmin !== undefined) user.isPlatformAdmin = patch.isPlatformAdmin;
+    this.persist();
+    return user;
+  }
+
   listActivities(ownerId?: string): Activity[] {
     return this.db.activities.filter(
       (a) => (a.visibility === 'public' && a.status === 'published') || (ownerId && a.ownerId === ownerId),
     );
+  }
+
+  listAllActivities(): Activity[] {
+    return this.db.activities;
+  }
+
+  findActivityById(id: string): Activity | undefined {
+    return this.db.activities.find((a) => a.id === id);
   }
 
   saveActivity(activity: Activity): Activity {
@@ -158,12 +192,37 @@ class ServerStore {
     return activity;
   }
 
+  moderateActivity(
+    id: string,
+    patch: Partial<Pick<Activity, 'visibility' | 'status'>>,
+  ): Activity | undefined {
+    const activity = this.db.activities.find((a) => a.id === id);
+    if (!activity) return undefined;
+    if (patch.visibility !== undefined) activity.visibility = patch.visibility;
+    if (patch.status !== undefined) activity.status = patch.status;
+    activity.updatedAt = new Date().toISOString();
+    this.persist();
+    return activity;
+  }
+
   deleteActivity(id: string, ownerId: string): boolean {
     const idx = this.db.activities.findIndex((a) => a.id === id && a.ownerId === ownerId);
     if (idx < 0) return false;
     this.db.activities.splice(idx, 1);
     this.persist();
     return true;
+  }
+
+  deleteActivityAdmin(id: string): boolean {
+    const idx = this.db.activities.findIndex((a) => a.id === id);
+    if (idx < 0) return false;
+    this.db.activities.splice(idx, 1);
+    this.persist();
+    return true;
+  }
+
+  listAuditLogs(limit = 100): AuditLogRecord[] {
+    return this.db.auditLogs.slice(0, limit);
   }
 
   listClassrooms(ownerId: string): Classroom[] {

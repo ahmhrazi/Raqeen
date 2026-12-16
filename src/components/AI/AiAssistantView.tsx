@@ -103,6 +103,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       }
       const res = await fetch('/api/v1/ai/generate', {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: JSON.stringify({
           topic: topic.trim(),
