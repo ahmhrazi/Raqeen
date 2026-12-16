@@ -51,20 +51,23 @@ interface PersistedDatabase {
   auditLogs: AuditLogRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const isVercel = Boolean(process.env.VERCEL);
+const DATA_DIR = isVercel
+  ? path.resolve('/tmp', '.data')
+  : path.resolve(process.cwd(), '.data');
 const DATA_FILE = path.join(DATA_DIR, 'qalamplay-store.json');
 
 function loadDatabase(): PersistedDatabase {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (fs.existsSync(DATA_FILE)) {
-    try {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, 'utf8');
       return JSON.parse(raw) as PersistedDatabase;
-    } catch {
-      // fall through to clean db
     }
+  } catch {
+    // fall through to clean in-memory db
   }
   return {
     users: [],
@@ -88,9 +91,16 @@ class ServerStore {
   }
 
   private persist(): void {
-    const tmp = `${DATA_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2), 'utf8');
-    fs.renameSync(tmp, DATA_FILE);
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const tmp = `${DATA_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2), 'utf8');
+      fs.renameSync(tmp, DATA_FILE);
+    } catch {
+      // In serverless read-only environments, keep changes in-memory
+    }
   }
 
   logAudit(actorId: string, action: string, targetType: string, targetId: string): void {

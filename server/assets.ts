@@ -20,13 +20,22 @@ const ALLOWED_IMAGE_MIMES: Record<string, string> = {
 
 const MAX_ASSET_BYTES = 4 * 1024 * 1024; // 4MB
 
+const isVercel = Boolean(process.env.VERCEL);
+const DEFAULT_UPLOADS_DIR = isVercel
+  ? path.resolve('/tmp', '.uploads')
+  : path.resolve(process.cwd(), '.uploads');
+
 export class LocalDiskAssetStorage implements AssetStorageProvider {
   private readonly baseDir: string;
 
-  constructor(baseDir = path.resolve(process.cwd(), '.uploads')) {
+  constructor(baseDir = DEFAULT_UPLOADS_DIR) {
     this.baseDir = baseDir;
-    if (!fs.existsSync(this.baseDir)) {
-      fs.mkdirSync(this.baseDir, { recursive: true });
+    try {
+      if (!fs.existsSync(this.baseDir)) {
+        fs.mkdirSync(this.baseDir, { recursive: true });
+      }
+    } catch {
+      // Allow lazy creation in serverless environment
     }
   }
 
