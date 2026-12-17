@@ -1,19 +1,39 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
+import { getAuth, type Auth } from 'firebase-admin/auth';
 import type { AccountStatus, UserRole } from '../shared/types.ts';
 import { PLATFORM_ADMIN_EMAIL } from '../shared/permissions.ts';
 import { serverStore } from './store.ts';
 
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({
-      projectId: firebaseConfig.projectId,
-    });
+function readFirebaseProjectId(): string | undefined {
+  if (process.env.FIREBASE_PROJECT_ID) return process.env.FIREBASE_PROJECT_ID;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+      return parsed.projectId;
+    }
+  } catch {
+    // ignore missing config in test/serverless environments
+  }
+  return undefined;
+}
 
-export const adminAuth = getAuth(adminApp);
+let adminAuth: Auth | null = null;
+try {
+  const projectId = readFirebaseProjectId();
+  const adminApp = getApps().length
+    ? getApp()
+    : initializeApp(projectId ? { projectId } : undefined);
+  adminAuth = getAuth(adminApp);
+} catch {
+  adminAuth = null;
+}
+
+export { adminAuth };
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 export const SESSION_COOKIE_NAME = 'qp_session';
@@ -158,6 +178,7 @@ export async function extractAuthUser(req: AuthenticatedRequest): Promise<Authen
       return hydrateLocalAuthUser(localSession);
     }
     try {
+      if (!adminAuth) return undefined;
       const decoded = await adminAuth.verifyIdToken(token);
       const email = decoded.email ?? '';
       const isAdmin =
@@ -192,7 +213,11 @@ export const attachAuth = async (
   _res: Response,
   next: NextFunction,
 ): Promise<void> => {
-  req.authUser = await extractAuthUser(req);
+  try {
+    req.authUser = await extractAuthUser(req);
+  } catch {
+    req.authUser = undefined;
+  }
   next();
 };
 
@@ -201,8 +226,12 @@ export const requireAuth = async (
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
-  if (!req.authUser) {
-    req.authUser = await extractAuthUser(req);
+  try {
+    if (!req.authUser) {
+      req.authUser = await extractAuthUser(req);
+    }
+  } catch {
+    req.authUser = undefined;
   }
   if (!req.authUser) {
     res.status(401).json({ error: 'Authentication required' });

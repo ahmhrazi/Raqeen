@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import type { ContentFamily, LanguageCode } from '../shared/types.ts';
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -28,6 +28,50 @@ export interface AiGenerateParams {
   documentText?: string;
 }
 
+function isTransientCapacityError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number; statusCode?: number })?.status ??
+    (err as { statusCode?: number })?.statusCode;
+  return (
+    status === 429 ||
+    status === 503 ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('high demand')
+  );
+}
+
+function formatGeminiErrorMessage(err: unknown): { statusCode: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  let extracted = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } };
+    if (parsed?.error?.message) {
+      extracted = parsed.error.message;
+    }
+  } catch {
+    // raw string
+  }
+
+  if (extracted.includes('API_KEY_INVALID') || extracted.includes('PERMISSION_DENIED')) {
+    return {
+      statusCode: 403,
+      message: 'مفتاح Gemini API غير صالح أو لا يملك صلاحية الوصول. يرجى التحقق من Secrets في الإعدادات.',
+    };
+  }
+  if (isTransientCapacityError(err)) {
+    return {
+      statusCode: 503,
+      message: 'خدمة الذكاء الاصطناعي تشهد ضغطاً مؤقتاً حالياً. يرجى المحاولة مرة أخرى بعد لحظات.',
+    };
+  }
+  return {
+    statusCode: 500,
+    message: extracted || 'تعذّر توليد النشاط عبر الذكاء الاصطناعي.',
+  };
+}
+
 export async function generateEducationalActivity(params: AiGenerateParams) {
   const ai = getGeminiClient();
   if (!ai) {
@@ -39,9 +83,35 @@ export async function generateEducationalActivity(params: AiGenerateParams) {
   }
 
   const langLabel = params.language === 'ar' ? 'Arabic (Modern Standard Arabic)' : 'English';
-  const docContext = params.documentText
+  let docContext = params.documentText
     ? `\n\nSource Lesson Text:\n${params.documentText.slice(0, 12000)}`
     : '';
+
+  const contentBlocks: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; mime_type: string; data: string }
+    | { type: 'document'; mime_type: string; data: string }
+  > = [];
+
+  if (params.attachmentBase64 && params.attachmentMimeType) {
+    const cleanB64 = params.attachmentBase64.replace(/^data:[^;]+;base64,/, '');
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(params.attachmentMimeType)) {
+      contentBlocks.push({
+        type: 'image',
+        mime_type: params.attachmentMimeType,
+        data: cleanB64,
+      });
+    } else if (params.attachmentMimeType === 'application/pdf') {
+      contentBlocks.push({
+        type: 'document',
+        mime_type: 'application/pdf',
+        data: cleanB64,
+      });
+    } else if (params.attachmentMimeType === 'text/plain') {
+      const decodedText = Buffer.from(cleanB64, 'base64').toString('utf8').slice(0, 12000);
+      docContext += `\n\nAttached Lesson Text:\n${decodedText}`;
+    }
+  }
 
   const systemInstruction = `You are an expert curriculum designer for interactive classroom activities.
 Generate accurate, age-appropriate educational content strictly in ${langLabel}.
@@ -50,62 +120,89 @@ Target format: ${params.contentFamily}. Generate exactly ${params.itemCount} hig
 Never include HTML tags or markdown code fences.`;
 
   const promptText = `Create an interactive learning activity about: "${params.topic}".${docContext}`;
+  contentBlocks.push({ type: 'text', text: promptText });
 
-  const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-  if (params.attachmentBase64 && params.attachmentMimeType) {
-    const allowedMime = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'text/plain'];
-    if (allowedMime.includes(params.attachmentMimeType)) {
-      parts.push({
-        inlineData: {
-          mimeType: params.attachmentMimeType,
-          data: params.attachmentBase64,
-        },
-      });
-    }
-  }
-  parts.push({ text: promptText });
+  const inputPayload =
+    contentBlocks.length === 1 && contentBlocks[0].type === 'text'
+      ? contentBlocks[0].text
+      : contentBlocks;
 
   const responseSchema = buildSchemaForFamily(params.contentFamily);
+  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: { parts },
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema,
-    },
-  });
+  let lastError: unknown = null;
 
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new Error('AI returned an empty response.');
+  for (const model of modelsToTry) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const interaction = await ai.interactions.create({
+          model,
+          input: inputPayload,
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: responseSchema,
+          },
+          store: false,
+        });
+
+        const rawText = (interaction.output_text ?? '').trim();
+        if (!rawText) {
+          throw new Error('AI returned an empty response.');
+        }
+
+        const cleaned = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+
+        return JSON.parse(cleaned) as Record<string, unknown>;
+      } catch (err) {
+        lastError = err;
+        if (!isTransientCapacityError(err)) {
+          break;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 700));
+        }
+      }
+    }
+    if (lastError && !isTransientCapacityError(lastError)) {
+      break;
+    }
   }
 
-  const parsed = JSON.parse(rawText) as Record<string, unknown>;
-  return parsed;
+  const formatted = formatGeminiErrorMessage(lastError);
+  const err = new Error(formatted.message);
+  (err as Error & { statusCode?: number }).statusCode = formatted.statusCode;
+  throw err;
 }
 
 function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
   const baseHeader = {
-    title: { type: Type.STRING, description: 'Clear concise activity title' },
-    description: { type: Type.STRING, description: '1-sentence learning objective' },
+    title: { type: 'string', description: 'Clear concise activity title' },
+    description: { type: 'string', description: '1-sentence learning objective' },
   };
 
   if (family === 'mcq') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         questions: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              prompt: { type: Type.STRING },
-              options: { type: Type.ARRAY, items: { type: Type.STRING } },
-              correctIndex: { type: Type.INTEGER },
-              explanation: { type: Type.STRING },
+              prompt: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
+              correctIndex: { type: 'integer' },
+              explanation: { type: 'string' },
             },
             required: ['prompt', 'options', 'correctIndex', 'explanation'],
           },
@@ -117,17 +214,17 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
 
   if (family === 'pairs') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         pairs: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              term: { type: Type.STRING },
-              match: { type: Type.STRING },
-              hint: { type: Type.STRING },
+              term: { type: 'string' },
+              match: { type: 'string' },
+              hint: { type: 'string' },
             },
             required: ['term', 'match'],
           },
@@ -139,16 +236,16 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
 
   if (family === 'groups') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         groups: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              name: { type: Type.STRING },
-              items: { type: Type.ARRAY, items: { type: Type.STRING } },
+              name: { type: 'string' },
+              items: { type: 'array', items: { type: 'string' } },
             },
             required: ['name', 'items'],
           },
@@ -160,17 +257,17 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
 
   if (family === 'sequence') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         sequence: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              label: { type: Type.STRING },
-              dateOrStep: { type: Type.STRING },
-              detail: { type: Type.STRING },
+              label: { type: 'string' },
+              dateOrStep: { type: 'string' },
+              detail: { type: 'string' },
             },
             required: ['label', 'dateOrStep'],
           },
@@ -182,17 +279,17 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
 
   if (family === 'cloze') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         clozeItems: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              sentence: { type: Type.STRING, description: 'Sentence containing ___ for the blank' },
-              answers: { type: Type.ARRAY, items: { type: Type.STRING } },
-              distractors: { type: Type.ARRAY, items: { type: Type.STRING } },
+              sentence: { type: 'string', description: 'Sentence containing ___ for the blank' },
+              answers: { type: 'array', items: { type: 'string' } },
+              distractors: { type: 'array', items: { type: 'string' } },
             },
             required: ['sentence', 'answers'],
           },
@@ -204,16 +301,16 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
 
   if (family === 'words') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         wordItems: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              word: { type: Type.STRING, description: 'Single word or short term without punctuation' },
-              clue: { type: Type.STRING },
+              word: { type: 'string', description: 'Single word or short term without punctuation' },
+              clue: { type: 'string' },
             },
             required: ['word', 'clue'],
           },
@@ -225,18 +322,18 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
 
   if (family === 'equations') {
     return {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         ...baseHeader,
         equations: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              prompt: { type: Type.STRING },
-              targetResult: { type: Type.NUMBER },
-              availableTiles: { type: Type.ARRAY, items: { type: Type.STRING } },
-              solutionExpression: { type: Type.STRING },
+              prompt: { type: 'string' },
+              targetResult: { type: 'number' },
+              availableTiles: { type: 'array', items: { type: 'string' } },
+              solutionExpression: { type: 'string' },
             },
             required: ['prompt', 'targetResult', 'availableTiles', 'solutionExpression'],
           },
@@ -247,17 +344,17 @@ function buildSchemaForFamily(family: AiGenerateParams['contentFamily']) {
   }
 
   return {
-    type: Type.OBJECT,
+    type: 'object',
     properties: {
       ...baseHeader,
       speakingPrompts: {
-        type: Type.ARRAY,
+        type: 'array',
         items: {
-          type: Type.OBJECT,
+          type: 'object',
           properties: {
-            prompt: { type: Type.STRING },
-            sampleResponse: { type: Type.STRING },
-            keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+            prompt: { type: 'string' },
+            sampleResponse: { type: 'string' },
+            keywords: { type: 'array', items: { type: 'string' } },
           },
           required: ['prompt', 'sampleResponse'],
         },

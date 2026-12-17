@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Award,
   CalendarPlus,
   CheckCircle2,
   Clock,
   Code2,
   Eye,
   Link2,
+  Lock,
   Maximize2,
   Minimize2,
   Palette,
@@ -39,6 +41,7 @@ import type {
   TemplateId,
 } from '../../../shared/types.ts';
 import { playSound } from '../../lib/sound.ts';
+import { CertificateModal } from '../Print/CertificateModal.tsx';
 import { TemplateIllustration } from '../Studio/TemplateIllustration.tsx';
 import { ArcadeCanvasGames } from './ArcadeCanvasGames.tsx';
 import { ChanceRevealGames } from './ChanceRevealGames.tsx';
@@ -177,6 +180,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
   const [assignDueDate, setAssignDueDate] = useState('');
   const [assignMessage, setAssignMessage] = useState<string | null>(null);
 
+  const [showCertificate, setShowCertificate] = useState(false);
   const [results, setResults] = useState<{
     attempts: QuestionAttempt[];
     durationMs: number;
@@ -185,6 +189,51 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
     accuracy: number;
   } | null>(null);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'queued_offline'>('idle');
+
+  // Assignment Deadline & Attempt Lockout Logic
+  const isPastDue = useMemo(() => {
+    if (!assignment?.dueDate) return false;
+    const raw = assignment.dueDate.trim();
+    const dueTime = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+      ? new Date(`${raw}T23:59:59`).getTime()
+      : new Date(raw).getTime();
+    return !Number.isNaN(dueTime) && dueTime < Date.now();
+  }, [assignment?.dueDate]);
+
+  const studentPastAttempts = useMemo(() => {
+    if (!assignment) return 0;
+    const nameKey = (learnerName || studentName).trim().toLowerCase();
+    return submissions.filter(
+      (s) => s.assignmentId === assignment.id && (s.userId === userId || s.studentName.trim().toLowerCase() === nameKey),
+    ).length;
+  }, [assignment, submissions, userId, learnerName, studentName]);
+
+  const isAttemptsExhausted = useMemo(() => {
+    if (!assignment || !assignment.maxAttempts) return false;
+    return studentPastAttempts >= assignment.maxAttempts;
+  }, [assignment, studentPastAttempts]);
+
+  const isLockedOut = Boolean(
+    assignment && (assignment.status === 'closed' || isPastDue || isAttemptsExhausted),
+  );
+
+  const lockoutReason = useMemo(() => {
+    if (!assignment) return null;
+    if (assignment.status === 'closed') {
+      return isAr ? 'هذا الواجب تم قفله من قِبل المعلم.' : 'This assignment has been closed by the teacher.';
+    }
+    if (isPastDue) {
+      return isAr
+        ? `انتهى موعد تسليم هذا الواجب المحدد (${assignment.dueDate}). لا يمكن تقديم تسليمات جديدة.`
+        : `The deadline for this assignment (${assignment.dueDate}) has passed.`;
+    }
+    if (isAttemptsExhausted) {
+      return isAr
+        ? `لقد استنفدت كامل المحاولات المسموح بها (${assignment.maxAttempts}) لهذا الواجب.`
+        : `You have reached the maximum allowed attempts (${assignment.maxAttempts}) for this assignment.`;
+    }
+    return null;
+  }, [assignment, isPastDue, isAttemptsExhausted, isAr]);
 
   const compatibleTemplates = useMemo(() => getCompatibleTemplates(activity.content), [activity.content]);
   const activeTemplate = useMemo(() => getTemplateById(activeTemplateId), [activeTemplateId]);
@@ -259,7 +308,14 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (isLockedOut && phase === 'playing' && !results) {
+      setPhase('intro');
+    }
+  }, [isLockedOut, phase, results]);
+
   const startPlay = (overrideSettings?: GameSettings) => {
+    if (isLockedOut) return;
     if (overrideSettings) {
       setEffectiveSettings(overrideSettings);
     }
@@ -568,9 +624,28 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                     {isAr ? activeTemplate.descriptionAr : activeTemplate.descriptionEn}
                   </p>
                   {assignment && (
-                    <p className="mt-2 text-xs font-bold text-amber-500">
-                      {isAr ? `واجب صفّي: ${assignment.title}` : `Classroom Assignment: ${assignment.title}`}
-                    </p>
+                    <div className="mt-2 space-y-1">
+                      <p className="text-xs font-bold text-amber-500">
+                        {isAr ? `واجب صفّي: ${assignment.title}` : `Classroom Assignment: ${assignment.title}`}
+                        {assignment.maxAttempts ? (
+                          <span className="ms-2 font-mono opacity-90">
+                            ({isAr ? `المحاولة ${Math.min(studentPastAttempts + 1, assignment.maxAttempts)} من ${assignment.maxAttempts}` : `Attempt ${Math.min(studentPastAttempts + 1, assignment.maxAttempts)}/${assignment.maxAttempts}`})
+                          </span>
+                        ) : null}
+                      </p>
+                      {assignment.dueDate && (
+                        <p className="stage-subtext text-[11px]">
+                          {isAr ? `آخر موعد للتسليم: ${assignment.dueDate}` : `Due Date: ${assignment.dueDate}`}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {isLockedOut && lockoutReason && (
+                    <div className="mx-auto mt-4 flex max-w-md items-center justify-center gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
+                      <Lock className="h-4 w-4 shrink-0" />
+                      <span className="text-start">{lockoutReason}</span>
+                    </div>
                   )}
 
                   <div className="mx-auto mt-5 max-w-xs text-start">
@@ -591,11 +666,12 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                     <button
                       type="button"
                       data-start="true"
+                      disabled={isLockedOut}
                       onClick={() => startPlay()}
-                      className="stage-primary-btn inline-flex items-center gap-2 rounded-xl px-9 py-3 text-base font-extrabold shadow-md transition hover:scale-[1.02]"
+                      className="stage-primary-btn inline-flex items-center gap-2 rounded-xl px-9 py-3 text-base font-extrabold shadow-md transition hover:scale-[1.02] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:scale-100"
                     >
-                      <Play className="h-4 w-4" />
-                      {dict.startGame}
+                      {isLockedOut ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                      {isLockedOut ? (isAr ? 'الواجب مقفل' : 'Locked') : dict.startGame}
                     </button>
                   </div>
                 </div>
@@ -666,15 +742,27 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                     </div>
 
                     <div className="mt-6 flex flex-wrap justify-center gap-3">
-                      <button
-                        type="button"
-                        data-start="true"
-                        onClick={() => startPlay()}
-                        className="stage-primary-btn inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold shadow-sm hover:opacity-95"
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                        {dict.playAgain}
-                      </button>
+                      {results.accuracy >= 60 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCertificate(true)}
+                          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-md transition hover:from-amber-600 hover:to-amber-700"
+                        >
+                          <Award className="h-4 w-4" />
+                          {isAr ? 'شهادة التقدير والتفوق' : 'Achievement Certificate'}
+                        </button>
+                      )}
+                      {!isLockedOut && (
+                        <button
+                          type="button"
+                          data-start="true"
+                          onClick={() => startPlay()}
+                          className="stage-primary-btn inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold shadow-sm hover:opacity-95"
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                          {dict.playAgain}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setShowAnswers((s) => !s)}
@@ -691,6 +779,11 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                         {dict.backToLibrary}
                       </button>
                     </div>
+                    {isLockedOut && lockoutReason && (
+                      <p className="mt-3 text-xs font-semibold text-rose-500">
+                        {lockoutReason}
+                      </p>
+                    )}
                   </div>
 
                   {/* Wordwall Leaderboard */}
@@ -1118,6 +1211,20 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
             )}
           </div>
         </div>
+      )}
+      {showCertificate && (
+        <CertificateModal
+          open={showCertificate}
+          studentName={learnerName || studentName}
+          activityTitle={activity.title}
+          templateName={isAr ? activeTemplate.nameAr : activeTemplate.nameEn}
+          score={results?.score ?? 0}
+          accuracy={results?.accuracy ?? 0}
+          className={assignment ? classrooms.find((c) => c.id === assignment.classroomId)?.name : undefined}
+          subject={activity.subject}
+          uiLang={uiLang}
+          onClose={() => setShowCertificate(false)}
+        />
       )}
     </div>
   );

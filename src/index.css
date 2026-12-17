@@ -409,6 +409,12 @@
     width: 100% !important;
     max-width: 100% !important;
   }
+  .certificate-sheet {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    max-width: 100% !important;
+    page-break-inside: avoid;
+  }
   .page-break-before {
     page-break-before: always;
   }

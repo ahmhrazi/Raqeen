@@ -421,6 +421,32 @@ app.post('/api/v1/assignments', requireAuth, (req: AuthenticatedRequest, res) =>
   res.status(201).json({ assignment });
 });
 
+app.patch('/api/v1/assignments/:id/status', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (!canManageClassrooms(req.authUser)) {
+    res.status(403).json({ error: 'Your role does not allow updating assignments.' });
+    return;
+  }
+  const { status } = req.body as { status?: 'active' | 'closed' };
+  if (status !== 'active' && status !== 'closed') {
+    res.status(400).json({ error: 'Status must be active or closed.' });
+    return;
+  }
+  const existing = serverStore
+    .listAssignments(req.authUser!.id)
+    .find((a) => a.id === req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: 'Assignment not found.' });
+    return;
+  }
+  const updated: Assignment = {
+    ...existing,
+    status,
+    updatedAt: new Date().toISOString(),
+  };
+  serverStore.saveAssignment(updated);
+  res.json({ assignment: updated });
+});
+
 // --- Admin Governance & Content Moderation ---
 app.get('/api/v1/admin/overview', requireAuth, (req: AuthenticatedRequest, res) => {
   if (!canManageUsers(req.authUser)) {
@@ -664,3 +690,21 @@ app.post('/api/v1/billing/checkout', (req, res) => {
   }
   res.json(result);
 });
+
+// Global API JSON error handler (prevents HTML/plain-text error pages on unhandled errors)
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction,
+  ) => {
+    console.error('Unhandled API error:', err);
+    if (res.headersSent) return;
+    const status = (err as { status?: number; statusCode?: number })?.status ??
+      (err as { statusCode?: number })?.statusCode ??
+      500;
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    res.status(status).json({ error: message });
+  },
+);

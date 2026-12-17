@@ -4,8 +4,12 @@ import {
   Check,
   ClipboardCopy,
   GraduationCap,
+  Lock,
+  MessageCircle,
   Play,
   Plus,
+  Send,
+  Unlock,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -36,6 +40,7 @@ interface ClassroomsViewProps {
     timeLimitSec?: number;
     accessCode?: string;
   }) => Promise<void>;
+  onToggleAssignmentStatus?: (assignmentId: string, newStatus: 'active' | 'closed') => Promise<void>;
   onLaunchAssignment: (activity: Activity, assignment: Assignment) => void;
 }
 
@@ -48,6 +53,7 @@ export const ClassroomsView: React.FC<ClassroomsViewProps> = ({
   onCreateClassroom,
   onAddStudent,
   onCreateAssignment,
+  onToggleAssignmentStatus,
   onLaunchAssignment,
 }) => {
   const dict = t(uiLang);
@@ -93,15 +99,41 @@ export const ClassroomsView: React.FC<ClassroomsViewProps> = ({
     return submissions.filter((s) => s.classroomId === selectedClass.id);
   }, [submissions, selectedClass]);
 
-  const handleCopyInvite = async (code: string) => {
+  const handleCopyText = async (text: string, key: string) => {
     try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(code);
-      window.setTimeout(() => setCopiedCode(null), 2000);
+      await navigator.clipboard.writeText(text);
     } catch {
       // Clipboard might be blocked in headless environments
-      setCopiedCode(code);
     }
+    setCopiedCode(key);
+    window.setTimeout(() => setCopiedCode(null), 2000);
+  };
+
+  const buildClassroomShareText = (cls: Classroom) => {
+    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    if (isAr) {
+      return `أهلاً بكم طلابي في فصل "${cls.name}" (${cls.subject} - ${cls.gradeLevel}) على منصة راقين.\nرمز الانضمام للفصل: ${cls.inviteCode}\nرابط الدخول: ${appOrigin}`;
+    }
+    return `Welcome to "${cls.name}" (${cls.subject} - ${cls.gradeLevel}) on Raqen.\nClassroom Join Code: ${cls.inviteCode}\nLink: ${appOrigin}`;
+  };
+
+  const buildAssignmentSharePayload = (cls: Classroom, asg: Assignment) => {
+    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const link = `${appOrigin}/?play=${encodeURIComponent(asg.activityId)}&assignment=${encodeURIComponent(asg.id)}`;
+    const duePart = asg.dueDate
+      ? isAr
+        ? `\nآخر موعد للتسليم: ${asg.dueDate}`
+        : `\nDue Date: ${asg.dueDate}`
+      : '';
+    const codePart = asg.accessCode
+      ? isAr
+        ? `\nرمز الدخول للواجب: ${asg.accessCode}`
+        : `\nAccess Code: ${asg.accessCode}`
+      : '';
+    const text = isAr
+      ? `واجب صفي جديد في فصل "${cls.name}":\n📚 ${asg.title}${duePart}${codePart}\nعدد المحاولات المسموحة: ${asg.maxAttempts}\nابدأ الحل مباشرة من الرابط:\n${link}`
+      : `New assignment in "${cls.name}":\n📚 ${asg.title}${duePart}${codePart}\nMax Attempts: ${asg.maxAttempts}\nOpen assignment:\n${link}`;
+    return { link, text };
   };
 
   const handleCreateClassroomSubmit = async (e: React.FormEvent) => {
@@ -422,7 +454,7 @@ export const ClassroomsView: React.FC<ClassroomsViewProps> = ({
 
         {selectedClass ? (
           <div className="space-y-6">
-            {/* Classroom Header & Invite Code */}
+            {/* Classroom Header & Invite Code + Direct Social Share */}
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">{selectedClass.name}</h3>
@@ -430,23 +462,46 @@ export const ClassroomsView: React.FC<ClassroomsViewProps> = ({
                   {selectedClass.subject} · {selectedClass.gradeLevel}
                 </p>
               </div>
-              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800">
-                <span className="text-xs text-slate-500">{isAr ? 'رمز الانضمام:' : 'Invite Code:'}</span>
-                <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-                  {selectedClass.inviteCode}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopyInvite(selectedClass.inviteCode)}
-                  aria-label={isAr ? 'نسخ رمز الانضمام للفصل' : 'Copy classroom invite code'}
-                  className="rounded-lg p-1 text-teal-600 hover:bg-white dark:text-teal-400 dark:hover:bg-slate-700"
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800">
+                  <span className="text-xs text-slate-500">{isAr ? 'رمز الانضمام:' : 'Invite Code:'}</span>
+                  <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
+                    {selectedClass.inviteCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(selectedClass.inviteCode, selectedClass.inviteCode)}
+                    aria-label={isAr ? 'نسخ رمز الانضمام للفصل' : 'Copy classroom invite code'}
+                    title={isAr ? 'نسخ الرمز' : 'Copy code'}
+                    className="rounded-lg p-1 text-teal-600 hover:bg-white dark:text-teal-400 dark:hover:bg-slate-700"
+                  >
+                    {copiedCode === selectedClass.inviteCode ? (
+                      <Check className="h-4 w-4" />
+                    ) : (
+                      <ClipboardCopy className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+                <a
+                  href={`https://api.whatsapp.com/send?text=${encodeURIComponent(buildClassroomShareText(selectedClass))}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#25D366] px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1FB857]"
+                  title={isAr ? 'مشاركة رمز الفصل عبر واتساب' : 'Share invite on WhatsApp'}
                 >
-                  {copiedCode === selectedClass.inviteCode ? (
-                    <Check className="h-4 w-4" />
-                  ) : (
-                    <ClipboardCopy className="h-4 w-4" />
-                  )}
-                </button>
+                  <MessageCircle className="h-4 w-4" />
+                  <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
+                </a>
+                <a
+                  href={`https://t.me/share/url?url=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : '')}&text=${encodeURIComponent(buildClassroomShareText(selectedClass))}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#229ED9] px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1B89BD]"
+                  title={isAr ? 'مشاركة رمز الفصل عبر تيليجرام' : 'Share invite on Telegram'}
+                >
+                  <Send className="h-4 w-4" />
+                  <span>{isAr ? 'تيليجرام' : 'Telegram'}</span>
+                </a>
               </div>
             </div>
 
@@ -462,10 +517,36 @@ export const ClassroomsView: React.FC<ClassroomsViewProps> = ({
                   {classAssignments.map((asg) => {
                     const act = activities.find((a) => a.id === asg.activityId);
                     const subCount = classSubmissions.filter((s) => s.assignmentId === asg.id).length;
+                    const { link, text } = buildAssignmentSharePayload(selectedClass, asg);
+                    const isClosed = asg.status === 'closed';
+                    const isExpired = Boolean(
+                      asg.dueDate &&
+                        new Date(
+                          /^\d{4}-\d{2}-\d{2}$/.test(asg.dueDate.trim())
+                            ? `${asg.dueDate.trim()}T23:59:59`
+                            : asg.dueDate,
+                        ).getTime() < Date.now(),
+                    );
                     return (
-                      <div key={asg.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div>
-                          <div className="text-sm font-semibold text-slate-900 dark:text-white">{asg.title}</div>
+                      <div key={asg.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white">{asg.title}</span>
+                            {isClosed ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                <Lock className="h-3 w-3" />
+                                {isAr ? 'مغلق' : 'Closed'}
+                              </span>
+                            ) : isExpired ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                {isAr ? 'انتهى الموعد' : 'Past due'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                {isAr ? 'نشط' : 'Active'}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-xs text-slate-500 tabular-nums">
                             {act?.title ?? asg.activityId} ·{' '}
                             {asg.dueDate ? `${isAr ? 'التسليم:' : 'Due:'} ${asg.dueDate} · ` : ''}
@@ -473,16 +554,75 @@ export const ClassroomsView: React.FC<ClassroomsViewProps> = ({
                             {subCount} {isAr ? 'تسليم' : 'submissions'}
                           </div>
                         </div>
-                        {act && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <a
+                            href={`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={isAr ? 'إرسال الواجب عبر واتساب' : 'Share assignment on WhatsApp'}
+                            title={isAr ? 'إرسال عبر واتساب' : 'Send via WhatsApp'}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#25D366]/15 px-2.5 py-1.5 text-xs font-bold text-[#128C7E] transition hover:bg-[#25D366] hover:text-white dark:text-[#25D366]"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">{isAr ? 'واتساب' : 'WhatsApp'}</span>
+                          </a>
+                          <a
+                            href={`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={isAr ? 'إرسال الواجب عبر تيليجرام' : 'Share assignment on Telegram'}
+                            title={isAr ? 'إرسال عبر تيليجرام' : 'Send via Telegram'}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#229ED9]/15 px-2.5 py-1.5 text-xs font-bold text-[#1B89BD] transition hover:bg-[#229ED9] hover:text-white dark:text-[#38BDF8]"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">{isAr ? 'تيليجرام' : 'Telegram'}</span>
+                          </a>
                           <button
                             type="button"
-                            onClick={() => onLaunchAssignment(act, asg)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
+                            onClick={() => handleCopyText(text, `asg_${asg.id}`)}
+                            title={isAr ? 'نسخ رسالة ورابط الواجب' : 'Copy assignment invite'}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-teal-500 dark:border-slate-700 dark:text-slate-200"
                           >
-                            <Play className="h-3.5 w-3.5" />
-                            {dict.playNow}
+                            {copiedCode === `asg_${asg.id}` ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                <span className="hidden sm:inline">{isAr ? 'نُسخ' : 'Copied'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ClipboardCopy className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">{isAr ? 'نسخ' : 'Copy'}</span>
+                              </>
+                            )}
                           </button>
-                        )}
+                          {onToggleAssignmentStatus && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onToggleAssignmentStatus(asg.id, isClosed ? 'active' : 'closed')
+                              }
+                              title={isClosed ? (isAr ? 'فتح الواجب' : 'Reopen assignment') : isAr ? 'قفل الواجب' : 'Lock assignment'}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                                isClosed
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
+                              }`}
+                            >
+                              {isClosed ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                              <span>{isClosed ? (isAr ? 'فتح' : 'Reopen') : isAr ? 'قفل' : 'Lock'}</span>
+                            </button>
+                          )}
+                          {act && (
+                            <button
+                              type="button"
+                              onClick={() => onLaunchAssignment(act, asg)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              {dict.playNow}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

@@ -384,15 +384,19 @@ function QalamPlayPlatform() {
     void refreshOfflineState();
   }, [refreshOfflineState]);
 
-  // Support deep link ?play=<activityId>&autostart=1 and ?view=dashboard (opens auth gate if guest)
+  // Support deep link ?play=<activityId>&assignment=<assignmentId>&autostart=1 and ?view=dashboard (opens auth gate if guest)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const playId = params.get('play');
+    const assignmentId = params.get('assignment');
     const auto = params.get('autostart') === '1';
     if (playId) {
       const found = activities.find((a) => a.id === playId) ?? DEMO_ACTIVITIES[0];
+      const matchedAsg = assignmentId
+        ? assignments.find((a) => a.id === assignmentId)
+        : undefined;
       if (found) {
-        setPlayingTarget({ activity: found, autoStart: auto });
+        setPlayingTarget({ activity: found, assignment: matchedAsg, autoStart: auto });
       }
     }
     if (params.get('view') === 'dashboard') {
@@ -1075,6 +1079,34 @@ function QalamPlayPlatform() {
     });
   };
 
+  const handleToggleAssignmentStatus = async (
+    assignmentId: string,
+    newStatus: 'active' | 'closed',
+  ) => {
+    if (!user || !canManageClassrooms(user)) return;
+    const target = assignments.find((a) => a.id === assignmentId);
+    const now = new Date().toISOString();
+    setAssignments((prev) =>
+      prev.map((a) => (a.id === assignmentId ? { ...a, status: newStatus, updatedAt: now } : a)),
+    );
+    if (!target || target.ownerId === 'demo-teacher-1') return;
+    try {
+      const authHeaders = await getAuthHeaders();
+      await fetch(`/api/v1/assignments/${encodeURIComponent(assignmentId)}/status`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'QalamPlay',
+          ...authHeaders,
+        },
+        body: JSON.stringify({ status: newStatus }),
+      });
+    } catch {
+      // Optimistic local state update remains active
+    }
+  };
+
   const handleLocalLogin = async (email: string, password: string) => {
     const res = await fetch('/api/v1/auth/login', {
       method: 'POST',
@@ -1248,7 +1280,7 @@ function QalamPlayPlatform() {
           uiLang={uiLang}
           autoStart={playingTarget.autoStart}
           submissions={submissions}
-          classrooms={allowQuickAssign ? classrooms : []}
+          classrooms={classrooms}
           onExit={() => setPlayingTarget(null)}
           onEdit={
             allowEdit
@@ -1399,6 +1431,7 @@ function QalamPlayPlatform() {
             onCreateClassroom={handleCreateClassroom}
             onAddStudent={handleAddStudent}
             onCreateAssignment={handleCreateAssignment}
+            onToggleAssignmentStatus={handleToggleAssignmentStatus}
             onLaunchAssignment={(act, asg) => setPlayingTarget({ activity: act, assignment: asg })}
           />
         );

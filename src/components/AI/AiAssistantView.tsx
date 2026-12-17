@@ -117,7 +117,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           attachmentBase64,
         }),
       });
-      const json = (await res.json()) as { generated?: Record<string, unknown>; error?: string };
+      const rawText = await res.text();
+      let json: { generated?: Record<string, unknown>; error?: string } = {};
+      try {
+        json = JSON.parse(rawText) as { generated?: Record<string, unknown>; error?: string };
+      } catch {
+        throw new Error(
+          isAr
+            ? `استجابة غير متوقعة من الخادم (${res.status}): قد يكون الخادم مشغولاً أو انتهت مهلة الطلب. يرجى المحاولة مرة أخرى.`
+            : `Unexpected server response (${res.status}). The server may have timed out or encountered an error. Please try again.`,
+        );
+      }
       if (!res.ok || !json.generated) {
         throw new Error(json.error || dict.errorGeneric);
       }
