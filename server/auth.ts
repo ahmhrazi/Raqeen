@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Request, Response, NextFunction } from 'express';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
-import { getAuth, type Auth } from 'firebase-admin/auth';
 import type { AccountStatus, UserRole } from '../shared/types.js';
 import { PLATFORM_ADMIN_EMAIL } from '../shared/permissions.js';
 import { serverStore } from './store.js';
@@ -37,18 +35,130 @@ function readFirebaseProjectId(): string | undefined {
   return undefined;
 }
 
-let adminAuth: Auth | null = null;
-try {
-  const projectId = readFirebaseProjectId();
-  const adminApp = getApps().length
-    ? getApp()
-    : initializeApp(projectId ? { projectId } : undefined);
-  adminAuth = getAuth(adminApp);
-} catch {
-  adminAuth = null;
+const GOOGLE_FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: { certs: Record<string, string>; expiresAt: number; fetchedAt: number } | null = null;
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && now < cachedCerts.expiresAt) {
+    return cachedCerts.certs;
+  }
+  if (forceRefresh && cachedCerts && now - cachedCerts.fetchedAt < 5000) {
+    return cachedCerts.certs;
+  }
+  const res = await fetch(GOOGLE_FIREBASE_CERTS_URL);
+  if (!res.ok) {
+    if (cachedCerts) return cachedCerts.certs;
+    throw new Error(`Failed to fetch Firebase public keys (${res.status})`);
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get('cache-control') ?? '';
+  const match = /max-age=(\d+)/i.exec(cc);
+  const maxAgeSec = match ? Number(match[1]) : 3600;
+  cachedCerts = {
+    certs,
+    fetchedAt: now,
+    expiresAt: now + Math.max(60, maxAgeSec) * 1000,
+  };
+  return certs;
 }
 
-export { adminAuth };
+export interface VerifiedFirebaseClaims {
+  uid: string;
+  email?: string;
+  email_verified?: boolean;
+  name?: string;
+}
+
+export function verifyFirebaseJwtWithCerts(
+  token: string,
+  certs: Record<string, string>,
+  expectedProjectId: string,
+  nowSec = Math.floor(Date.now() / 1000),
+): VerifiedFirebaseClaims | null {
+  if (!expectedProjectId) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: Record<string, unknown>;
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    return null;
+  }
+
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return null;
+  }
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    return null;
+  }
+
+  const verified = crypto.verify(
+    'RSA-SHA256',
+    Buffer.from(`${headerB64}.${payloadB64}`, 'utf8'),
+    certPem,
+    Buffer.from(sigB64, 'base64url'),
+  );
+  if (!verified) return null;
+
+  const exp = typeof payload.exp === 'number' ? payload.exp : 0;
+  const iat = typeof payload.iat === 'number' ? payload.iat : Number.POSITIVE_INFINITY;
+  const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
+  const sub = typeof payload.sub === 'string' ? payload.sub : '';
+  const aud = typeof payload.aud === 'string' ? payload.aud : '';
+  const iss = typeof payload.iss === 'string' ? payload.iss : '';
+
+  if (exp <= nowSec - 30) return null;
+  if (iat > nowSec + 60) return null;
+  if (authTime !== undefined && authTime > nowSec + 60) return null;
+  if (!sub || sub.length > 128) return null;
+  if (aud !== expectedProjectId) return null;
+  if (iss !== `https://securetoken.google.com/${expectedProjectId}`) return null;
+
+  return {
+    uid: sub,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    email_verified: payload.email_verified === true,
+    name: typeof payload.name === 'string' ? payload.name : undefined,
+  };
+}
+
+export async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseClaims | null> {
+  const projectId = readFirebaseProjectId();
+  if (!projectId) return null;
+  let certs = await getFirebasePublicCerts(false);
+  let verified = verifyFirebaseJwtWithCerts(token, certs, projectId);
+  if (!verified) {
+    // Check if Google rotated signing key
+    const firstDot = token.indexOf('.');
+    if (firstDot > 0) {
+      try {
+        const h = JSON.parse(Buffer.from(token.slice(0, firstDot), 'base64url').toString('utf8')) as {
+          kid?: string;
+        };
+        if (h.kid && !certs[h.kid]) {
+          certs = await getFirebasePublicCerts(true);
+          verified = verifyFirebaseJwtWithCerts(token, certs, projectId);
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return verified;
+}
 
 function resolveSessionSecret(): string {
   if (process.env.SESSION_SECRET?.trim()) {
@@ -206,8 +316,8 @@ export async function extractAuthUser(req: AuthenticatedRequest): Promise<Authen
       return hydrateLocalAuthUser(localSession);
     }
     try {
-      if (!adminAuth) return undefined;
-      const decoded = await adminAuth.verifyIdToken(token);
+      const decoded = await verifyFirebaseIdToken(token);
+      if (!decoded) return undefined;
       const email = decoded.email ?? '';
       const isAdmin =
         decoded.email_verified === true &&

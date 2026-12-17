@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import {
   hashPassword,
   signSessionToken,
+  verifyFirebaseJwtWithCerts,
   verifyPassword,
   verifySessionToken,
 } from '../server/auth.ts';
@@ -36,6 +38,76 @@ describe('Auth Hashing & Session Tokens', () => {
 
     const tampered = `${token.slice(0, -4)}xxxx`;
     assert.equal(verifySessionToken(tampered), null);
+  });
+
+  it('verifies Firebase RS256 ID tokens with public certs and rejects invalid claims or signatures', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const signJwt = (payload: Record<string, unknown>, kid = 'key-1') => {
+      const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid }), 'utf8').toString('base64url');
+      const p = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`, 'utf8'), privateKey).toString('base64url');
+      return `${h}.${p}.${sig}`;
+    };
+
+    const projectId = 'demo-firebase-proj';
+    const certs = { 'key-1': publicKey };
+    const validJwt = signJwt({
+      iss: `https://securetoken.google.com/${projectId}`,
+      aud: projectId,
+      sub: 'uid_abc123',
+      email: 'teacher@raqen.app',
+      email_verified: true,
+      name: 'Teacher',
+      iat: nowSec - 10,
+      auth_time: nowSec - 10,
+      exp: nowSec + 3600,
+    });
+
+    const claims = verifyFirebaseJwtWithCerts(validJwt, certs, projectId, nowSec);
+    assert.ok(claims);
+    assert.equal(claims.uid, 'uid_abc123');
+    assert.equal(claims.email, 'teacher@raqen.app');
+    assert.equal(claims.email_verified, true);
+
+    // Reject wrong audience, wrong issuer, expired, unknown kid, tampered signature
+    assert.equal(verifyFirebaseJwtWithCerts(validJwt, certs, 'other-proj', nowSec), null);
+    assert.equal(
+      verifyFirebaseJwtWithCerts(
+        signJwt({
+          iss: 'https://securetoken.google.com/wrong',
+          aud: projectId,
+          sub: 'uid_abc123',
+          iat: nowSec - 10,
+          exp: nowSec + 3600,
+        }),
+        certs,
+        projectId,
+        nowSec,
+      ),
+      null,
+    );
+    assert.equal(
+      verifyFirebaseJwtWithCerts(
+        signJwt({
+          iss: `https://securetoken.google.com/${projectId}`,
+          aud: projectId,
+          sub: 'uid_abc123',
+          iat: nowSec - 4000,
+          exp: nowSec - 100,
+        }),
+        certs,
+        projectId,
+        nowSec,
+      ),
+      null,
+    );
+    assert.equal(verifyFirebaseJwtWithCerts(`${validJwt.slice(0, -4)}AAAA`, certs, projectId, nowSec), null);
   });
 });
 
