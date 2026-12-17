@@ -2,8 +2,8 @@ import { GoogleGenAI } from '@google/genai';
 import type { ContentFamily, LanguageCode } from '../shared/types.js';
 
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim().length < 10) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.length < 10) {
     return null;
   }
   return new GoogleGenAI({

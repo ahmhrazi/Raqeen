@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import dotenv from 'dotenv';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import {
@@ -61,8 +60,6 @@ function toSafeUser(user: StoredUserRecord) {
     createdAt: user.createdAt,
   };
 }
-
-dotenv.config();
 
 export const app = express();
 

@@ -74,7 +74,7 @@ export const PrintableWorksheetView: React.FC<PrintableWorksheetViewProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                {activity.language === 'ar' || isAr ? 'ورقة عمل قلم بلاي' : 'QalamPlay Worksheet'} · {activity.subject} · {activity.gradeLevel}
+                {activity.language === 'ar' || isAr ? 'ورقة عمل راقين' : 'RAQEN Worksheet'} · {activity.subject} · {activity.gradeLevel}
               </p>
               <h1 className="mt-1 text-2xl font-bold">{activity.title}</h1>
               {activity.description && <p className="mt-1 text-sm text-slate-600">{activity.description}</p>}

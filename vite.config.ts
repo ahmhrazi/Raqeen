@@ -15,10 +15,10 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'قلم بلاي',
-          short_name: 'قلم بلاي',
+          name: 'راقين (RAQEN)',
+          short_name: 'راقين',
           description:
-            'منصة الأنشطة التعليمية التفاعلية مع 31 قالباً قابلاً للتشغيل والطباعة واللعب دون اتصال.',
+            'ارتقِ بالتعلّم، وأطلق الإبداع — منصة راقين التفاعلية للمعلمين والطلاب لإنشاء وتشغيل 31 قالباً تعليمياً مبتكراً.',
           theme_color: '#0D9488',
           background_color: '#F7F8FA',
           display: 'standalone',
