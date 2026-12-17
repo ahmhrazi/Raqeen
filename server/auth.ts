@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Request, Response, NextFunction } from 'express';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
@@ -9,15 +10,29 @@ import { PLATFORM_ADMIN_EMAIL } from '../shared/permissions.ts';
 import { serverStore } from './store.ts';
 
 function readFirebaseProjectId(): string | undefined {
-  if (process.env.FIREBASE_PROJECT_ID) return process.env.FIREBASE_PROJECT_ID;
+  const envId =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.VITE_FIREBASE_PROJECT_ID;
+  if (envId) return envId;
+  const candidates = [path.resolve(process.cwd(), 'firebase-applet-config.json')];
   try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-      return parsed.projectId;
+    if (typeof import.meta?.url === 'string') {
+      const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+      candidates.push(path.resolve(moduleDir, '..', 'firebase-applet-config.json'));
     }
   } catch {
-    // ignore missing config in test/serverless environments
+    // ignore in CJS serverless bundles
+  }
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+        if (parsed.projectId) return parsed.projectId;
+      }
+    } catch {
+      // ignore missing config in test/serverless environments
+    }
   }
   return undefined;
 }
@@ -35,7 +50,20 @@ try {
 
 export { adminAuth };
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET?.trim()) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    return crypto
+      .createHash('sha256')
+      .update(`raqen-session:${process.env.GEMINI_API_KEY.trim()}`)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 export const SESSION_COOKIE_NAME = 'qp_session';
 
 export interface SessionPayload {

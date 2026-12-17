@@ -18,8 +18,8 @@ export function formatAuthErrorMessage(error: unknown, isAr = true): string {
     if (msg.includes('auth/unauthorized-domain')) {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'your-domain';
       return isAr
-        ? `النطاق الحالي (${host}) غير مصرح به في Firebase. يرجى إضافته في Firebase Console > Authentication > Settings > Authorized domains.`
-        : `Domain (${host}) is not authorized in Firebase. Please add it to Authorized domains in Firebase Console > Authentication > Settings.`;
+        ? `دخول Google مقيد حالياً لأن الرابط المؤقت (${host}) غير مضاف في Firebase. للدخول الدائم لجميع المستخدمين، أضف فقط دومين موقعك النهائي الثابت مرة واحدة في Firebase Authorized domains، أو سجّل الدخول بالبريد وكلمة المرور أدناه مباشرة على أي رابط.`
+        : `Google sign-in is blocked on this temporary host (${host}). Add your single fixed production domain once in Firebase Authorized domains, or sign in with Email & Password below on any link.`;
     }
     if (msg.includes('auth/popup-closed-by-user')) {
       return isAr ? 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.' : 'Sign-in window was closed before completion.';

@@ -128,7 +128,7 @@ Never include HTML tags or markdown code fences.`;
       : contentBlocks;
 
   const responseSchema = buildSchemaForFamily(params.contentFamily);
-  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+  const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const;
 
   let lastError: unknown = null;
 

@@ -9,7 +9,7 @@ interface AiAssistantViewProps {
   uiLang: LanguageCode;
   userId: string;
   userName: string;
-  authToken: string | null;
+  getAuthHeaders: () => Promise<Record<string, string>>;
   onOpenInStudio: (activity: Activity) => void;
 }
 
@@ -30,7 +30,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   uiLang,
   userId,
   userName,
-  authToken,
+  getAuthHeaders,
   onOpenInStudio,
 }) => {
   const dict = t(uiLang);
@@ -94,13 +94,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     setErrorMsg(null);
 
     try {
+      const authHeaders = await getAuthHeaders();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Requested-With': 'QalamPlay',
+        ...authHeaders,
       };
-      if (authToken) {
-        headers.Authorization = `Bearer ${authToken}`;
-      }
       const res = await fetch('/api/v1/ai/generate', {
         method: 'POST',
         credentials: 'same-origin',

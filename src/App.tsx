@@ -1114,7 +1114,17 @@ function QalamPlayPlatform() {
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'QalamPlay' },
       body: JSON.stringify({ email, password }),
     });
-    const json = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
+    const raw = await res.text();
+    let json: { token?: string; user?: UserProfile; error?: string } = {};
+    try {
+      json = JSON.parse(raw) as { token?: string; user?: UserProfile; error?: string };
+    } catch {
+      throw new Error(
+        uiLang === 'ar'
+          ? `استجابة غير متوقعة من خادم المصادقة (${res.status})`
+          : `Unexpected auth server response (${res.status})`,
+      );
+    }
     if (!res.ok || !json.token || !json.user) {
       throw new Error(json.error || (uiLang === 'ar' ? 'فشل تسجيل الدخول' : 'Sign in failed'));
     }
@@ -1138,7 +1148,17 @@ function QalamPlayPlatform() {
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'QalamPlay' },
       body: JSON.stringify(input),
     });
-    const json = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
+    const raw = await res.text();
+    let json: { token?: string; user?: UserProfile; error?: string } = {};
+    try {
+      json = JSON.parse(raw) as { token?: string; user?: UserProfile; error?: string };
+    } catch {
+      throw new Error(
+        uiLang === 'ar'
+          ? `استجابة غير متوقعة من خادم التسجيل (${res.status})`
+          : `Unexpected registration server response (${res.status})`,
+      );
+    }
     if (!res.ok || !json.token || !json.user) {
       throw new Error(json.error || (uiLang === 'ar' ? 'فشل إنشاء الحساب' : 'Registration failed'));
     }
@@ -1450,7 +1470,7 @@ function QalamPlayPlatform() {
             uiLang={uiLang}
             userId={user.id}
             userName={user.displayName}
-            authToken={localToken}
+            getAuthHeaders={getAuthHeaders}
             onOpenInStudio={(draft) => {
               setStudioDraft(draft);
               setStudioOpenPicker(false);
