@@ -1,4 +1,4 @@
-import { getTemplateById, TEMPLATE_REGISTRY, type TemplateDefinition } from './templates.ts';
+import { getTemplateById, TEMPLATE_REGISTRY, type TemplateDefinition } from './templates.js';
 import type {
   ActivityContent,
   ClozeItem,
@@ -12,7 +12,7 @@ import type {
   SpeakingPrompt,
   TemplateId,
   WordItem,
-} from './types.ts';
+} from './types.js';
 
 export function getPopulatedFamilies(content: ActivityContent): ContentFamily[] {
   const families: ContentFamily[] = [];

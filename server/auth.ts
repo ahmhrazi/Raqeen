@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import type { Request, Response, NextFunction } from 'express';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
-import type { AccountStatus, UserRole } from '../shared/types.ts';
-import { PLATFORM_ADMIN_EMAIL } from '../shared/permissions.ts';
-import { serverStore } from './store.ts';
+import type { AccountStatus, UserRole } from '../shared/types.js';
+import { PLATFORM_ADMIN_EMAIL } from '../shared/permissions.js';
+import { serverStore } from './store.js';
 
 function readFirebaseProjectId(): string | undefined {
   const envId =

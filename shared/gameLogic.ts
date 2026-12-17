@@ -1,4 +1,4 @@
-import type { GameSubmission, LanguageCode, QuestionAttempt, WordItem } from './types.ts';
+import type { GameSubmission, LanguageCode, QuestionAttempt, WordItem } from './types.js';
 
 /** Deterministic Mulberry32 PRNG */
 export function createRng(seed: number): () => number {

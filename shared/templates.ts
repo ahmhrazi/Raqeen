@@ -1,4 +1,4 @@
-import type { ContentFamily, TemplateCategory, TemplateId } from './types.ts';
+import type { ContentFamily, TemplateCategory, TemplateId } from './types.js';
 
 export interface TemplateDefinition {
   id: TemplateId;

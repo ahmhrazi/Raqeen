@@ -12,7 +12,7 @@ import type {
   NotificationItem,
   Organization,
   UserRole,
-} from '../shared/types.ts';
+} from '../shared/types.js';
 
 export interface StoredUserRecord {
   id: string;

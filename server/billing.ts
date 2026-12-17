@@ -1,4 +1,4 @@
-import type { InvoiceRecord, SubscriptionPlan } from '../shared/types.ts';
+import type { InvoiceRecord, SubscriptionPlan } from '../shared/types.js';
 
 export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   {

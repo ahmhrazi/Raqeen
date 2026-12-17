@@ -1,4 +1,4 @@
-import type { LanguageCode } from './types.ts';
+import type { LanguageCode } from './types.js';
 
 export interface LanguageConfig {
   code: LanguageCode;

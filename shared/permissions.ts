@@ -1,4 +1,4 @@
-import type { Activity, AccountStatus, UserRole } from './types.ts';
+import type { Activity, AccountStatus, UserRole } from './types.js';
 
 export const PLATFORM_ADMIN_EMAIL = 'abumahdi.harazi@gmail.com';
 

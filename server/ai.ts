@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import type { ContentFamily, LanguageCode } from '../shared/types.ts';
+import type { ContentFamily, LanguageCode } from '../shared/types.js';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;

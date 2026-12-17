@@ -13,7 +13,7 @@ import {
   ProfileUpdateSchema,
   RegisterSchema,
   SubmissionInputSchema,
-} from '../shared/validation.ts';
+} from '../shared/validation.js';
 import {
   ALL_USER_ROLES,
   PLATFORM_ADMIN_EMAIL,
@@ -26,7 +26,7 @@ import {
   canModerateContent,
   canUseAiAssistant,
   isPlatformAdminUser,
-} from '../shared/permissions.ts';
+} from '../shared/permissions.js';
 import {
   attachAuth,
   clearSessionCookie,
@@ -37,12 +37,12 @@ import {
   signSessionToken,
   verifyPassword,
   type AuthenticatedRequest,
-} from './auth.ts';
-import { generateEducationalActivity } from './ai.ts';
-import { assetStorage } from './assets.ts';
-import { createCheckoutIntent, getSampleInvoices, SUBSCRIPTION_PLANS } from './billing.ts';
-import { serverStore, type StoredUserRecord } from './store.ts';
-import type { Activity, Assignment, Classroom, GameSubmission } from '../shared/types.ts';
+} from './auth.js';
+import { generateEducationalActivity } from './ai.js';
+import { assetStorage } from './assets.js';
+import { createCheckoutIntent, getSampleInvoices, SUBSCRIPTION_PLANS } from './billing.js';
+import { serverStore, type StoredUserRecord } from './store.js';
+import type { Activity, Assignment, Classroom, GameSubmission } from '../shared/types.js';
 
 function toSafeUser(user: StoredUserRecord) {
   const isPlatformAdmin =

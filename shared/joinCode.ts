@@ -1,4 +1,4 @@
-import type { Activity, Assignment, Classroom } from './types.ts';
+import type { Activity, Assignment, Classroom } from './types.js';
 
 export type JoinResolutionResult =
   | {
