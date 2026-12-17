@@ -121,9 +121,9 @@ const SpinWheelView: React.FC<{
   };
 
   return (
-    <div className="mx-auto grid max-w-4xl items-center gap-8 md:grid-cols-[340px_1fr]">
-      <div className="flex flex-col items-center">
-        <div className="relative h-76 w-76">
+    <div className="mx-auto grid w-full min-w-0 max-w-4xl items-center gap-6 sm:gap-8 grid-cols-1 md:grid-cols-[minmax(0,320px)_1fr]">
+      <div className="flex w-full min-w-0 flex-col items-center">
+        <div className="relative aspect-square w-full max-w-[260px] sm:max-w-[320px]">
           <svg
             aria-hidden="true"
             viewBox="0 0 24 20"
@@ -195,23 +195,23 @@ const SpinWheelView: React.FC<{
           {isAr ? 'أدر العجلة' : 'Spin Wheel'}
         </button>
 
-        <div className="stage-card mt-4 w-full space-y-1.5 rounded-xl border p-3">
+        <div className="stage-card mt-4 w-full min-w-0 max-h-36 overflow-y-auto space-y-1.5 rounded-xl border p-3">
           {activeSlices.map((slice, idx) => (
-            <div key={slice.id} className="stage-text flex items-center gap-2 text-xs">
+            <div key={slice.id} className="stage-text flex min-w-0 w-full items-center gap-2 text-xs">
               <span
                 aria-hidden="true"
                 className="h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: WHEEL_PALETTE[idx % WHEEL_PALETTE.length] }}
               />
-              <span className="truncate font-semibold">{slice.prompt}</span>
+              <span className="min-w-0 flex-1 truncate font-semibold">{slice.prompt}</span>
             </div>
           ))}
         </div>
       </div>
 
-      <div className="stage-card rounded-2xl border p-6 shadow-md">
+      <div className="stage-card w-full min-w-0 rounded-2xl border p-4 sm:p-6 shadow-md">
         {!activeItem ? (
-          <div className="py-12 text-center">
+          <div className="py-8 sm:py-12 text-center">
             <p className="stage-text text-base font-bold">
               {isAr
                 ? `تبقى ${activeSlices.length} أسئلة على العجلة. اضغط على "أدر العجلة" للبدء!`
@@ -308,7 +308,7 @@ const BoxOrTileRevealView: React.FC<{
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3 md:grid-cols-4">
         {items.map((item, idx) => {
           const done = openedIds.includes(item.id);
           const attempt = attempts.find((a) => a.itemId === item.id);
@@ -320,7 +320,7 @@ const BoxOrTileRevealView: React.FC<{
               disabled={done}
               onClick={() => openItem(item)}
               style={!done ? { backgroundColor: tileColor } : undefined}
-              className={`flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-2xl border-2 p-4 shadow-md transition duration-200 ${
+              className={`flex min-h-[96px] sm:min-h-[120px] flex-col items-center justify-center gap-2 rounded-2xl border-2 p-3 sm:p-4 shadow-md transition duration-200 ${
                 done
                   ? attempt?.isCorrect
                     ? 'border-emerald-500 bg-emerald-600 text-white'

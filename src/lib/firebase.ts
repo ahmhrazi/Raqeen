@@ -12,6 +12,29 @@ export const googleProvider = new GoogleAuthProvider();
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const signOutFirebase = () => signOut(auth);
 
+export function formatAuthErrorMessage(error: unknown, isAr = true): string {
+  if (error instanceof Error) {
+    const msg = error.message;
+    if (msg.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'your-domain';
+      return isAr
+        ? `النطاق الحالي (${host}) غير مصرح به في Firebase. يرجى إضافته في Firebase Console > Authentication > Settings > Authorized domains.`
+        : `Domain (${host}) is not authorized in Firebase. Please add it to Authorized domains in Firebase Console > Authentication > Settings.`;
+    }
+    if (msg.includes('auth/popup-closed-by-user')) {
+      return isAr ? 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.' : 'Sign-in window was closed before completion.';
+    }
+    if (msg.includes('auth/cancelled-popup-request')) {
+      return isAr ? 'تم إلغاء طلب تسجيل الدخول.' : 'Sign-in request was cancelled.';
+    }
+    if (msg.includes('auth/network-request-failed')) {
+      return isAr ? 'تعذر الاتصال بالخادم، تحقق من اتصال الإنترنت.' : 'Network error, please check your connection.';
+    }
+    return error.message;
+  }
+  return isAr ? 'حدث خطأ أثناء المصادقة' : 'An authentication error occurred';
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',

@@ -22,6 +22,7 @@ import {
   isPlatformAdminUser,
 } from '../../../shared/permissions.ts';
 import type { LanguageCode, UserProfile, UserRole } from '../../../shared/types.ts';
+import { formatAuthErrorMessage } from '../../lib/firebase.ts';
 
 interface AuthSettingsViewProps {
   uiLang: LanguageCode;
@@ -97,7 +98,7 @@ export const AuthSettingsView: React.FC<AuthSettingsViewProps> = ({
     try {
       await fn();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : dict.errorGeneric);
+      setErrorMsg(formatAuthErrorMessage(err, isAr));
     } finally {
       setBusy(false);
     }

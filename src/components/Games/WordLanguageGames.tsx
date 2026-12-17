@@ -475,39 +475,42 @@ const WordSearchView: React.FC<{
           </button>
         </div>
 
-        <div
-          className="mx-auto grid gap-1"
-          style={{
-            gridTemplateColumns: `repeat(${puzzle.size}, minmax(0, 1fr))`,
-            maxWidth: `${puzzle.size * 44}px`,
-          }}
-        >
-          {puzzle.grid.map((row, r) =>
-            row.map((letter, c) => {
-              const key = `${r}:${c}`;
-              const isAnchor = anchorCell?.r === r && anchorCell?.c === c;
-              const isFound = foundCellSet.has(key);
-              const isHint = hintCellKey === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => handleCellTap(r, c)}
-                  className={`flex aspect-square min-h-[34px] items-center justify-center rounded-md border font-mono text-sm font-extrabold transition ${
-                    isFound
-                      ? 'border-emerald-500 bg-emerald-600 text-white'
-                      : isAnchor
-                        ? 'stage-primary-btn border-transparent'
-                        : isHint
-                          ? 'border-amber-500 bg-amber-400 text-slate-950'
-                          : 'stage-option'
-                  }`}
-                >
-                  {letter}
-                </button>
-              );
-            }),
-          )}
+        <div className="w-full max-w-full overflow-x-auto pb-2">
+          <div
+            className="mx-auto grid gap-1"
+            style={{
+              gridTemplateColumns: `repeat(${puzzle.size}, minmax(0, 1fr))`,
+              maxWidth: `${puzzle.size * 44}px`,
+              minWidth: '240px',
+            }}
+          >
+            {puzzle.grid.map((row, r) =>
+              row.map((letter, c) => {
+                const key = `${r}:${c}`;
+                const isAnchor = anchorCell?.r === r && anchorCell?.c === c;
+                const isFound = foundCellSet.has(key);
+                const isHint = hintCellKey === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleCellTap(r, c)}
+                    className={`flex aspect-square min-h-[26px] sm:min-h-[34px] items-center justify-center rounded-md border font-mono text-xs sm:text-sm font-extrabold transition ${
+                      isFound
+                        ? 'border-emerald-500 bg-emerald-600 text-white'
+                        : isAnchor
+                          ? 'stage-primary-btn border-transparent'
+                          : isHint
+                            ? 'border-amber-500 bg-amber-400 text-slate-950'
+                            : 'stage-option'
+                    }`}
+                  >
+                    {letter}
+                  </button>
+                );
+              }),
+            )}
+          </div>
         </div>
       </div>
 

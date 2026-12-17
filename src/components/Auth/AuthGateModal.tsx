@@ -5,6 +5,7 @@ import { SELF_REGISTER_ROLES } from '../../../shared/permissions.ts';
 import type { LanguageCode, UserRole } from '../../../shared/types.ts';
 import { RaqenLogo } from '../Brand/RaqenLogo.tsx';
 import { RaqenMascot } from '../Brand/RaqenMascot.tsx';
+import { formatAuthErrorMessage } from '../../lib/firebase.ts';
 
 interface AuthGateModalProps {
   open: boolean;
@@ -77,7 +78,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     try {
       await fn();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : dict.errorGeneric);
+      setErrorMsg(formatAuthErrorMessage(err, isAr));
     } finally {
       setBusy(false);
     }

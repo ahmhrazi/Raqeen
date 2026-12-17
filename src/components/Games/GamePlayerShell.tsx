@@ -491,16 +491,16 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
       </div>
 
       {/* Main 16:9 Stage + Sticky Switch Template Sidebar */}
-      <div className="grid gap-6 lg:grid-cols-[1fr_272px]">
-        <div className="space-y-4">
+      <div className="grid min-w-0 w-full gap-6 lg:grid-cols-[minmax(0,1fr)_272px]">
+        <div className="min-w-0 w-full space-y-4">
           {/* Interactive 16:9 Stage */}
           <div
             ref={stageContainerRef}
             data-stage-theme={stageTheme}
-            className={`stage-surface relative flex flex-col justify-between rounded-2xl border p-4 sm:p-6 transition-all duration-300 ${
+            className={`stage-surface relative flex flex-col justify-between rounded-2xl border transition-all duration-300 w-full max-w-full min-w-0 overflow-hidden ${
               isFullscreen
-                ? 'fixed inset-0 z-50 overflow-y-auto rounded-none p-6 sm:p-10'
-                : 'min-h-[480px] lg:min-h-[540px]'
+                ? 'fixed inset-0 z-50 overflow-y-auto rounded-none p-4 sm:p-6 md:p-10'
+                : 'min-h-[440px] sm:min-h-[480px] lg:min-h-[540px] p-3 sm:p-6'
             }`}
           >
             {/* Stage Inner HUD Bar (Title / Timer / Sound / Fullscreen) */}
@@ -553,7 +553,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
             )}
 
             {/* Center Stage Body */}
-            <div className="flex flex-1 items-center justify-center py-2">
+            <div className="flex flex-1 min-w-0 w-full items-center justify-center py-2">
               {phase === 'intro' && (
                 <div className="stage-card mx-auto w-full max-w-xl rounded-2xl border p-8 text-center shadow-lg">
                   <div className="mx-auto mb-4 h-24 w-44 overflow-hidden rounded-xl border border-current/15 shadow-xs">
@@ -583,7 +583,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                       value={learnerName}
                       onChange={(e) => setLearnerName(e.target.value)}
                       placeholder={isAr ? 'أدخل اسمك...' : 'Enter your name...'}
-                      className="stage-option w-full rounded-xl border px-3.5 py-2 text-sm font-semibold focus:outline-none"
+                      className="stage-option w-full rounded-xl border px-3.5 py-2 text-base font-semibold focus:outline-none"
                     />
                   </div>
 
@@ -601,7 +601,7 @@ export const GamePlayerShell: React.FC<GamePlayerShellProps> = ({
                 </div>
               )}
 
-              {phase === 'playing' && <div className="w-full">{renderEngine()}</div>}
+              {phase === 'playing' && <div className="w-full min-w-0">{renderEngine()}</div>}
 
               {phase === 'results' && results && (
                 <div className="mx-auto w-full max-w-3xl space-y-5">
