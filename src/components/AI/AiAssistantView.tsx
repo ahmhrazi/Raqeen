@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertCircle, ArrowRight, FileUp, Loader2, Sparkles, Wand2 } from 'lucide-react';
+import { AlertCircle, ArrowRight, FileUp, Loader2, Sparkles, Wand2, X } from 'lucide-react';
 import { t } from '../../../shared/i18n.ts';
 import { createEmptyContent } from '../../../shared/transformer.ts';
 import type { Activity, ContentFamily, LanguageCode, TemplateId } from '../../../shared/types.ts';
@@ -47,22 +47,81 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   const [attachmentMimeType, setAttachmentMimeType] = useState<string | undefined>(undefined);
   const [attachmentBase64, setAttachmentBase64] = useState<string | undefined>(undefined);
 
+  const [attachmentPreviewUrl, setAttachmentPreviewUrl] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [generatedDraft, setGeneratedDraft] = useState<Activity | null>(null);
 
+  const clearAttachment = () => {
+    setAttachmentName(null);
+    setAttachmentMimeType(undefined);
+    setAttachmentBase64(undefined);
+    setAttachmentPreviewUrl(null);
+  };
+
+  const compressImageToJpeg = async (file: File): Promise<{ mimeType: string; base64: string; dataUrl: string }> => {
+    const rawDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Could not read image file'));
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image'));
+      el.src = rawDataUrl;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return {
+        mimeType: file.type === 'image/png' || file.type === 'image/webp' ? file.type : 'image/jpeg',
+        base64: rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : rawDataUrl,
+        dataUrl: rawDataUrl,
+      };
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const compressedUrl = canvas.toDataURL('image/jpeg', 0.88);
+    return {
+      mimeType: 'image/jpeg',
+      base64: compressedUrl.split(',')[1] ?? '',
+      dataUrl: compressedUrl,
+    };
+  };
+
   const handleFileChange = async (file: File) => {
     setErrorMsg(null);
-    if (file.type.startsWith('text/') || file.name.endsWith('.txt') || file.name.endsWith('.md')) {
+    const lowerName = file.name.toLowerCase();
+    if (file.type.startsWith('text/') || lowerName.endsWith('.txt') || lowerName.endsWith('.md')) {
       const text = await file.text();
       setDocumentText(text.slice(0, 20000));
       setAttachmentName(file.name);
       setAttachmentMimeType(undefined);
       setAttachmentBase64(undefined);
+      setAttachmentPreviewUrl(null);
       return;
     }
+
+    let resolvedMime = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
+    if (!resolvedMime) {
+      if (lowerName.endsWith('.png')) resolvedMime = 'image/png';
+      else if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) resolvedMime = 'image/jpeg';
+      else if (lowerName.endsWith('.webp')) resolvedMime = 'image/webp';
+      else if (lowerName.endsWith('.pdf')) resolvedMime = 'application/pdf';
+    }
+
     const allowed = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
-    if (!allowed.includes(file.type)) {
+    if (!allowed.includes(resolvedMime)) {
       setErrorMsg(
         isAr
           ? 'صيغة الملف غير مدعومة. استخدم صور PNG/JPEG/WEBP أو PDF أو ملفات نصية.'
@@ -70,26 +129,57 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       );
       return;
     }
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const str = String(reader.result);
-        resolve(str.includes(',') ? str.split(',')[1] : str);
-      };
-      reader.onerror = () => reject(new Error('Could not read file'));
-      reader.readAsDataURL(file);
-    });
-    setAttachmentName(file.name);
-    setAttachmentMimeType(file.type);
-    setAttachmentBase64(base64);
+
+    if (resolvedMime === 'application/pdf') {
+      if (file.size > 3_100_000) {
+        setErrorMsg(
+          isAr
+            ? 'حجم ملف PDF كبير جداً (الحد الأقصى 3 ميغابايت). يرجى ضغط الملف أو نسخ النص.'
+            : 'PDF file is too large (max 3 MB). Please compress it or paste lesson text.',
+        );
+        return;
+      }
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const str = String(reader.result);
+          resolve(str.includes(',') ? str.split(',')[1] : str);
+        };
+        reader.onerror = () => reject(new Error('Could not read file'));
+        reader.readAsDataURL(file);
+      });
+      setAttachmentName(file.name);
+      setAttachmentMimeType(resolvedMime);
+      setAttachmentBase64(base64);
+      setAttachmentPreviewUrl(null);
+      return;
+    }
+
+    try {
+      const { mimeType, base64, dataUrl } = await compressImageToJpeg(file);
+      setAttachmentName(file.name);
+      setAttachmentMimeType(mimeType);
+      setAttachmentBase64(base64);
+      setAttachmentPreviewUrl(dataUrl);
+    } catch {
+      setErrorMsg(isAr ? 'تعذّرت قراءة الصورة المرفقة.' : 'Could not process the attached image.');
+    }
   };
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (topic.trim().length < 2) {
-      setErrorMsg(isAr ? 'يرجى كتابة موضوع الدرس أولاً.' : 'Please enter a topic or lesson objective.');
+    const hasAttachment = Boolean(attachmentBase64 || documentText.trim());
+    if (topic.trim().length < 2 && !hasAttachment) {
+      setErrorMsg(isAr ? 'يرجى كتابة موضوع الدرس أو إرفاق صورة/نص للدرس.' : 'Please enter a topic or attach a lesson image/text.');
       return;
     }
+    const effectiveTopic =
+      topic.trim().length >= 2
+        ? topic.trim()
+        : isAr
+          ? 'توليد أسئلة وأنشطة تعليمية من الدرس المرفق'
+          : 'Generate educational activity strictly from the attached lesson';
+
     setLoading(true);
     setErrorMsg(null);
 
@@ -105,7 +195,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         credentials: 'same-origin',
         headers,
         body: JSON.stringify({
-          topic: topic.trim(),
+          topic: effectiveTopic,
           language: targetLang,
           subject: subject.trim() || (isAr ? 'عام' : 'General'),
           gradeLevel: gradeLevel.trim() || (isAr ? 'الصف السادس' : 'Grade 6'),
@@ -255,13 +345,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             </label>
             <textarea
               rows={3}
-              required
+              required={!attachmentBase64 && !documentText.trim()}
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder={
                 isAr
-                  ? 'مثال: دورة المياه في الطبيعة للصف الخامس مع التركيز على التبخر والتكثف'
-                  : 'e.g., Water cycle stages for Grade 5 focusing on evaporation, condensation, and precipitation'
+                  ? 'مثال: دورة المياه في الطبيعة للصف الخامس (أو اتركه مختصراً عند إرفاق صورة الدرس)'
+                  : 'e.g., Water cycle stages for Grade 5 (optional when attaching a lesson image/PDF)'
               }
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
@@ -340,22 +430,52 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               placeholder={isAr ? 'الصق فقرة من الكتاب أو المذكرة...' : 'Paste reading passage or study notes...'}
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200">
-                <FileUp className="h-3.5 w-3.5 text-teal-600" />
-                {attachmentName ?? (isAr ? 'رفع صورة أو PDF أو ملف نصي' : 'Attach Image / PDF / TXT')}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,application/pdf,.txt,.md"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileChange(f);
-                  }}
-                />
-              </label>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200">
+                  <FileUp className="h-3.5 w-3.5 text-teal-600" />
+                  {attachmentName ?? (isAr ? 'رفع صورة أو PDF أو ملف نصي' : 'Attach Image / PDF / TXT')}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,application/pdf,.txt,.md"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleFileChange(f);
+                    }}
+                  />
+                </label>
+                {attachmentName && (
+                  <button
+                    type="button"
+                    onClick={clearAttachment}
+                    aria-label={isAr ? 'إزالة الملف المرفق' : 'Remove attachment'}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    {isAr ? 'إزالة' : 'Clear'}
+                  </button>
+                )}
+              </div>
               <span className="text-xs text-slate-400">{gradeLevel}</span>
             </div>
+            {attachmentPreviewUrl && (
+              <div className="mt-2 flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-700 dark:bg-slate-800/60">
+                <img
+                  src={attachmentPreviewUrl}
+                  alt={attachmentName ?? 'Attachment preview'}
+                  className="h-14 w-14 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                />
+                <div className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
+                  <div className="truncate font-semibold">{attachmentName}</div>
+                  <div className="text-[11px] text-teal-700 dark:text-teal-400">
+                    {isAr
+                      ? 'سيتم استخراج الأسئلة مباشرة من محتوى هذه الصورة.'
+                      : 'Questions will be generated directly from this image.'}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {errorMsg && (

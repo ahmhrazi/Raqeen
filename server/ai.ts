@@ -82,6 +82,14 @@ export async function generateEducationalActivity(params: AiGenerateParams) {
     throw err;
   }
 
+  const hasImageOrPdf = Boolean(
+    params.attachmentBase64 &&
+      params.attachmentMimeType &&
+      ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(params.attachmentMimeType),
+  );
+  const hasDocumentText = Boolean(params.documentText?.trim());
+  const hasAttachment = hasImageOrPdf || hasDocumentText;
+
   const langLabel = params.language === 'ar' ? 'Arabic (Modern Standard Arabic)' : 'English';
   let docContext = params.documentText
     ? `\n\nSource Lesson Text:\n${params.documentText.slice(0, 12000)}`
@@ -113,13 +121,20 @@ export async function generateEducationalActivity(params: AiGenerateParams) {
     }
   }
 
-  const systemInstruction = `You are an expert curriculum designer for interactive classroom activities.
+  const systemInstruction = hasAttachment
+    ? `You are an expert curriculum designer for interactive classroom activities.
+CRITICAL INSTRUCTION: The user attached a lesson image, PDF, or source text. You MUST carefully read every word, heading, definition, formula, and detail from the attached lesson FIRST.
+Generate 100% of the activity title, description, and all ${params.itemCount} ${params.contentFamily} items STRICTLY from the actual content inside the attached image/document—EVEN IF the optional Subject ("${params.subject}") or Topic metadata seems generic or refers to a different field.
+Never invent unrelated topics. Output strictly in ${langLabel}. Never include HTML tags or markdown code fences.`
+    : `You are an expert curriculum designer for interactive classroom activities.
 Generate accurate, age-appropriate educational content strictly in ${langLabel}.
 Subject: ${params.subject}. Grade level: ${params.gradeLevel}.
 Target format: ${params.contentFamily}. Generate exactly ${params.itemCount} high-quality items.
 Never include HTML tags or markdown code fences.`;
 
-  const promptText = `Create an interactive learning activity about: "${params.topic}".${docContext}`;
+  const promptText = hasAttachment
+    ? `Carefully read ALL text and educational concepts visible in the attached lesson image/document above, and create a ${params.contentFamily} activity with exactly ${params.itemCount} items based STRICTLY on that attached lesson.\nTeacher focus/note: "${params.topic}".${docContext}`
+    : `Create an interactive learning activity about: "${params.topic}".${docContext}`;
   contentBlocks.push({ type: 'text', text: promptText });
 
   const inputPayload =
@@ -140,7 +155,12 @@ Never include HTML tags or markdown code fences.`;
           input: inputPayload,
           system_instruction: systemInstruction,
           generation_config: {
-            thinking_level: model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
+            thinking_level:
+              model === 'gemini-3.5-flash-lite'
+                ? hasAttachment
+                  ? 'low'
+                  : 'minimal'
+                : 'low',
           },
           response_format: {
             type: 'text',
